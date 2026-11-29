@@ -46,6 +46,23 @@ export interface ReceiptPdfSnapshot {
 /** Khung logo ở đầu phiếu (pt): rộng hết vùng in 144pt (trang 164pt, lề 10pt), cao tối đa 44pt. */
 const LOGO_BOX = { width: 144, height: 44 } as const;
 
+/**
+ * Bảng món 2 cột trên vùng in 144pt (x 10 → 154): trái là tên món + số lượng × đơn giá, phải là thành tiền canh phải.
+ * Cột phải 46pt đủ cho "1.250.000" ở cỡ 8 đậm; đơn vị ₫ ghi ở tiêu đề cột để số không bị xuống dòng.
+ */
+const TABLE = { left: 10, leftWidth: 96, right: 108, rightWidth: 46 } as const;
+
+/** Nhãn tiếng Việt của hình thức thanh toán (BE lưu mã enum). */
+const PAYMENT_LABEL: Record<string, string> = {
+  CASH: 'Tiền mặt',
+  BANK_TRANSFER: 'Chuyển khoản QR',
+  CARD: 'Thẻ',
+  E_WALLET: 'Ví điện tử',
+  OTHER: 'Khác',
+};
+
+type ReceiptItem = ReceiptPdfSnapshot['items'][number];
+
 @Injectable()
 export class ReceiptPdfService {
   async render(receipt: ReceiptPdfSnapshot): Promise<Buffer> {
@@ -76,40 +93,15 @@ export class ReceiptPdfService {
       );
       if (receipt.cashier) doc.text(`Thu ngân: ${receipt.cashier}`);
       this.rule(doc);
-      const displayItems = receipt.items.flatMap((item) =>
-        item.parentId
-          ? []
-          : [
-              item,
-              ...receipt.items.filter((child) => child.parentId === item.id && child.parentId),
-            ],
-      );
-      for (const item of displayItems) {
-        doc
-          .font(item.parentId ? 'Noto' : 'NotoBold')
-          .text(`${item.parentId ? '  ' : ''}${item.quantity} × ${item.itemName}`);
-        if (!item.parentId)
-          doc.font('Noto').text(this.money(Number(item.unitPrice.toString()) * item.quantity), {
-            align: 'right',
-          });
-        const options = item.lineType === 'COMBO' ? [] : this.optionLabels(item.selectedOptions);
-        if (options.length) doc.fontSize(7).text(options.join(', '));
-        if (item.specialInstructions) doc.fontSize(7).text(`Ghi chú: ${item.specialInstructions}`);
-        doc.fontSize(8);
-      }
+      this.itemsTable(doc, receipt.items);
       this.rule(doc);
-      doc
-        .font('NotoBold')
-        .fontSize(10)
-        .text(`TỔNG: ${this.money(receipt.totalAmount.toString())}`, {
-          align: 'right',
-        });
+      this.pair(doc, 'TỔNG CỘNG', this.money(receipt.totalAmount.toString()), { bold: true, size: 10 });
       if (receipt.payment) {
-        doc.font('Noto').fontSize(8).text(`Thanh toán: ${receipt.payment.method}`);
+        this.pair(doc, 'Thanh toán', PAYMENT_LABEL[receipt.payment.method] ?? receipt.payment.method);
         if (receipt.payment.tenderedAmount)
-          doc.text(`Tiền khách đưa: ${this.money(receipt.payment.tenderedAmount.toString())}`);
+          this.pair(doc, 'Tiền khách đưa', this.money(receipt.payment.tenderedAmount.toString()));
         if (receipt.payment.changeAmount)
-          doc.text(`Tiền thừa: ${this.money(receipt.payment.changeAmount.toString())}`);
+          this.pair(doc, 'Tiền thừa', this.money(receipt.payment.changeAmount.toString()));
       }
       if (footer.wifiName || footer.wifiPassword) {
         this.rule(doc);
@@ -133,6 +125,88 @@ export class ReceiptPdfService {
       doc.text(footer.note ?? 'Cảm ơn quý khách!', { align: 'center' });
       doc.end();
     });
+  }
+
+  /**
+   * Bảng món: dòng tiêu đề "Món | Thành tiền (₫)", mỗi món một hàng. Cột trái: tên món (đậm), dòng "SL: 2 × 30.000",
+   * tuỳ chọn, ghi chú và các món con của combo (thụt lề, không có giá riêng). Cột phải: thành tiền ngang hàng tên món.
+   */
+  private itemsTable(doc: PDFKit.PDFDocument, items: ReceiptPdfSnapshot['items']) {
+    const top = doc.y;
+    doc.font('NotoBold').fontSize(8);
+    doc.text('Món', TABLE.left, top, { width: TABLE.leftWidth });
+    doc.text('Thành tiền (₫)', TABLE.right - 20, top, { width: TABLE.rightWidth + 20, align: 'right' });
+    doc.y = Math.max(doc.y, top + 10) + 1;
+    this.thinRule(doc);
+
+    const roots = items.filter((item) => !item.parentId);
+    roots.forEach((item, index) => {
+      const children = items.filter((child) => child.parentId && child.parentId === item.id);
+      this.itemRow(doc, item, children);
+      if (index < roots.length - 1) this.thinRule(doc, '#ccc');
+    });
+    doc.x = TABLE.left;
+  }
+
+  private itemRow(doc: PDFKit.PDFDocument, item: ReceiptItem, children: ReceiptItem[]) {
+    const top = doc.y;
+    const unit = Number(item.unitPrice.toString());
+    const left = (text: string, indent = 0) =>
+      doc.text(text, TABLE.left + indent, doc.y, { width: TABLE.leftWidth - indent });
+
+    doc.font('NotoBold').fontSize(8);
+    left(item.itemName);
+    doc.font('Noto').fontSize(7);
+    left(`SL: ${item.quantity} × ${this.number(unit)}`);
+    const options = item.lineType === 'COMBO' ? [] : this.optionLabels(item.selectedOptions);
+    if (options.length) left(options.join(', '));
+    if (item.specialInstructions) left(`Ghi chú: ${item.specialInstructions}`);
+    for (const child of children) {
+      left(`+ ${child.quantity} × ${child.itemName}`, 6);
+      const childOptions = this.optionLabels(child.selectedOptions);
+      if (childOptions.length) left(childOptions.join(', '), 12);
+    }
+    const leftBottom = doc.y;
+
+    doc.font('NotoBold').fontSize(8);
+    doc.text(this.number(unit * item.quantity), TABLE.right, top, {
+      width: TABLE.rightWidth,
+      align: 'right',
+    });
+    doc.x = TABLE.left;
+    doc.y = Math.max(leftBottom, doc.y) + 2;
+  }
+
+  /** Một dòng nhãn bên trái, giá trị canh phải (tổng tiền, thanh toán). */
+  private pair(
+    doc: PDFKit.PDFDocument,
+    label: string,
+    value: string,
+    style: { bold?: boolean; size?: number } = {},
+  ) {
+    const top = doc.y;
+    doc.font(style.bold ? 'NotoBold' : 'Noto').fontSize(style.size ?? 8);
+    doc.text(label, TABLE.left, top, { width: TABLE.leftWidth - 10 });
+    const labelBottom = doc.y;
+    doc.text(value, TABLE.left + 50, top, { width: 144 - 50, align: 'right' });
+    doc.x = TABLE.left;
+    doc.y = Math.max(labelBottom, doc.y);
+  }
+
+  private thinRule(doc: PDFKit.PDFDocument, color = '#999') {
+    doc
+      .moveDown(0.15)
+      .strokeColor(color)
+      .lineWidth(0.5)
+      .moveTo(10, doc.y)
+      .lineTo(154, doc.y)
+      .stroke()
+      .lineWidth(1)
+      .moveDown(0.25);
+  }
+
+  private number(value: number) {
+    return value.toLocaleString('vi-VN');
   }
 
   /** Vẽ logo canh giữa trong khung cố định; ảnh hỏng thì bỏ qua để hoá đơn vẫn in được. */
