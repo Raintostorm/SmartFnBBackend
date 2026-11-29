@@ -16,6 +16,7 @@ import { PrismaService } from '../../database/prisma.service.js';
 import type { AuthenticatedUser } from '../auth/auth.interfaces.js';
 import { BranchAccessService } from '../branches/branch-access.service.js';
 import { receiptFooter } from '../branch-manager/receipt-settings.js';
+import { loadReceiptLogo } from './receipt-logo.js';
 import { ReceiptPdfService, type ReceiptPdfSnapshot } from './receipt-pdf.service.js';
 import { ReceiptRasterService } from './receipt-raster.service.js';
 import { ReceiptStorageService } from './receipt-storage.service.js';
@@ -217,6 +218,8 @@ export class ReceiptDocumentsService {
       totalAmount: order.totalAmount,
       payment: order.payments[0] ?? null,
       footer: receiptFooter(order.branch.receiptSetting),
+      // cùng nguồn logo với API receipt của thu ngân: logo nhận diện, chưa có thì logo của chuỗi
+      logo: await loadReceiptLogo(branding?.logoUrl ?? order.branch.chain.logoUrl),
     };
     return { branchId: order.branchId, chainId: order.branch.chainId, receipt };
   }
