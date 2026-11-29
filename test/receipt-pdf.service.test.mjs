@@ -4,6 +4,8 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ReceiptPdfService } from '../dist/modules/receipt-documents/receipt-pdf.service.js';
 import { ReceiptRasterService } from '../dist/modules/receipt-documents/receipt-raster.service.js';
+import { loadReceiptLogo } from '../dist/modules/receipt-documents/receipt-logo.js';
+import QRCode from 'qrcode';
 
 const money = (value) => ({ toString: () => String(value) });
 const require = createRequire(import.meta.url);
@@ -40,6 +42,32 @@ describe('Cashier archived receipt PDF', () => {
     });
 
     assert.equal(result.subarray(0, 4).toString(), '%PDF');
+  });
+
+  it('draws the shop logo above the shop name and makes the printed slip taller', async () => {
+    const logo = await QRCode.toBuffer('logo', { margin: 1 });
+    const pdf = new ReceiptPdfService();
+    const raster = new ReceiptRasterService();
+    const without = await raster.render(await pdf.render(sampleReceipt()));
+    const withLogo = await raster.render(await pdf.render({ ...sampleReceipt(), logo }));
+
+    assert.ok(withLogo.readUInt32BE(20) > without.readUInt32BE(20), 'logo should add height');
+  });
+
+  it('skips a logo PDFKit cannot draw instead of failing the receipt', async () => {
+    const result = await new ReceiptPdfService().render({
+      ...sampleReceipt(),
+      logo: Buffer.from('not an image'),
+    });
+
+    assert.equal(result.subarray(0, 4).toString(), '%PDF');
+  });
+
+  it('loads only uploaded or https logos and ignores anything else', async () => {
+    assert.equal(await loadReceiptLogo(null), null);
+    assert.equal(await loadReceiptLogo('http://example.com/logo.png'), null);
+    assert.equal(await loadReceiptLogo('/uploads/branding/missing.png'), null);
+    assert.equal(await loadReceiptLogo('/uploads/../secret.png'), null);
   });
 
   it('rasterizes the stored PDF into a 768px PNG with the blank page tail trimmed', async () => {

@@ -39,7 +39,12 @@ export interface ReceiptPdfSnapshot {
   } | null;
   /** Phần Store Manager tuỳ biến ở cuối phiếu (BM-08). */
   footer: ReceiptFooter;
+  /** Ảnh logo của quán (PNG/JPEG) vẽ trên tên quán; `null` thì không in logo. */
+  logo?: Buffer | null;
 }
+
+/** Khung logo ở đầu phiếu (pt): rộng hết vùng in 144pt (trang 164pt, lề 10pt), cao tối đa 44pt. */
+const LOGO_BOX = { width: 144, height: 44 } as const;
 
 @Injectable()
 export class ReceiptPdfService {
@@ -53,6 +58,7 @@ export class ReceiptPdfService {
       doc.on('end', () => resolve(Buffer.concat(chunks)));
       doc.on('error', reject);
       doc.registerFont('Noto', regularFont).registerFont('NotoBold', boldFont);
+      if (receipt.logo) this.logo(doc, receipt.logo);
       doc.font('NotoBold').fontSize(12).text(receipt.seller.name, { align: 'center' });
       doc.font('Noto').fontSize(8).text(receipt.seller.branchName, { align: 'center' });
       if (receipt.seller.address) doc.text(receipt.seller.address, { align: 'center' });
@@ -127,6 +133,21 @@ export class ReceiptPdfService {
       doc.text(footer.note ?? 'Cảm ơn quý khách!', { align: 'center' });
       doc.end();
     });
+  }
+
+  /** Vẽ logo canh giữa trong khung cố định; ảnh hỏng thì bỏ qua để hoá đơn vẫn in được. */
+  private logo(doc: PDFKit.PDFDocument, image: Buffer) {
+    const top = doc.y;
+    try {
+      doc.image(image, doc.page.margins.left, top, {
+        fit: [LOGO_BOX.width, LOGO_BOX.height],
+        align: 'center',
+        valign: 'center',
+      });
+      doc.y = top + LOGO_BOX.height + 4;
+    } catch {
+      doc.y = top;
+    }
   }
 
   private rule(doc: PDFKit.PDFDocument) {
