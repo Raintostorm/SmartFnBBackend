@@ -52,6 +52,9 @@ const LOGO_BOX = { width: 144, height: 44 } as const;
  */
 const TABLE = { left: 10, leftWidth: 96, right: 108, rightWidth: 46 } as const;
 
+/** Dòng ghi nguồn in ở cuối mọi bill (giống bill dựng trên app thu ngân và bản xem trước trên web). */
+export const POWERED_BY = 'Powered by Smart F&B Platform';
+
 /** Nhãn tiếng Việt của hình thức thanh toán (BE lưu mã enum). */
 const PAYMENT_LABEL: Record<string, string> = {
   CASH: 'Tiền mặt',
@@ -123,6 +126,8 @@ export class ReceiptPdfService {
         align: 'center',
       });
       doc.text(footer.note ?? 'Cảm ơn quý khách!', { align: 'center' });
+      // dòng cuối cùng của mọi bill, nhỏ hơn lời nhắn để không lấn phần của quán
+      doc.moveDown(0.5).font('Noto').fontSize(6).text(POWERED_BY, { align: 'center' });
       doc.end();
     });
   }
