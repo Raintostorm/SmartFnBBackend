@@ -63,8 +63,15 @@ describe('Cashier archived receipt PDF', () => {
     assert.equal(result.subarray(0, 4).toString(), '%PDF');
   });
 
+  it('uses the bundled default logo when the chain has no logo of its own', async () => {
+    const logo = await loadReceiptLogo(null);
+
+    assert.ok(logo, 'assets/invoice/logo.png should be bundled');
+    assert.deepEqual([...logo.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+    assert.equal(await loadReceiptLogo(undefined), logo);
+  });
+
   it('loads only uploaded or https logos and ignores anything else', async () => {
-    assert.equal(await loadReceiptLogo(null), null);
     assert.equal(await loadReceiptLogo('http://example.com/logo.png'), null);
     assert.equal(await loadReceiptLogo('/uploads/branding/missing.png'), null);
     assert.equal(await loadReceiptLogo('/uploads/../secret.png'), null);
