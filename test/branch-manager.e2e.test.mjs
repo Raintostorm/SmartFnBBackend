@@ -48,7 +48,6 @@ describe('Branch Manager API and PostgreSQL integration', () => {
   }
   const staffData = (role = 'CASHIER') => ({
     email: `${randomUUID()}@example.com`,
-    employeeCode: randomUUID(),
     firstName: 'Test',
     lastName: 'Staff',
     role,

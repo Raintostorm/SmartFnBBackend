@@ -50,14 +50,7 @@ export class CreateStaffDto {
   @IsUUID()
   branchId!: string;
 
-  @ApiProperty({ example: 'WTR-HCM-001', maxLength: 50 })
-  @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? value.trim().toUpperCase() : value,
-  )
-  @IsString()
-  @MinLength(1)
-  @MaxLength(50)
-  employeeCode!: string;
+  // employeeCode is not accepted: the system generates it (see newEmployeeCode).
 
   @ApiProperty({ example: 'An', maxLength: 100 })
   @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))

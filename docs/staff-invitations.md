@@ -13,7 +13,7 @@ Owner: `POST /employees/invitations`
 Manager: `POST /manager/staff` (branch is derived from authenticated Manager, not request body).
 
 ```json
-{"email":"an@example.com","role":"BARISTA","employeeCode":"BAR-001","firstName":"An","lastName":"Nguyen"}
+{"email":"an@example.com","role":"BARISTA","firstName":"An","lastName":"Nguyen"}
 ```
 
 No username or password is accepted. The account starts INACTIVE with `staffInvitationState=PENDING`. Owner creation returns `{account, invitationExpiresAt, emailStatus}`; Manager creation returns account fields with `invitationExpiresAt` and `emailStatus`. Neither exposes password/setup token. `POST /employees/managers` remains an email-only alias.

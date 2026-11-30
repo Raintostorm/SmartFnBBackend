@@ -161,7 +161,6 @@ export class ManagerStaffService {
       const updated = await tx.employee.update({
         where: { id },
         data: {
-          employeeCode: dto.employeeCode?.trim().toUpperCase(),
           firstName: dto.firstName?.trim(),
           lastName: dto.lastName?.trim(),
           jobTitle: dto.jobTitle?.trim(),

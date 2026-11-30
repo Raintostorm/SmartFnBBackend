@@ -111,6 +111,33 @@ describe('Staff email invitations', () => {
     assert.equal(AuthController.prototype.registerManager, undefined);
     assert.equal(AuthController.prototype.registerStaff, undefined);
   });
+  it('always generates the employee code and ignores any code sent by a client', async () => {
+    const f = fixture();
+    await f.service.invite(manager, { ...input, employeeCode: 'TYPED-001' });
+    const code = f.calls.find((c) => c.created).created.employeeCode;
+    assert.match(code, /^EMP-[0-9A-F]{16}$/);
+    const g = fixture();
+    await g.service.invite(manager, input);
+    assert.notEqual(g.calls.find((c) => c.created).created.employeeCode, code);
+  });
+  it('staff create/update DTOs no longer accept employeeCode', async () => {
+    const { validate } = await import('class-validator');
+    const { plainToInstance } = await import('class-transformer');
+    const { ManagerCreateStaffDto, ManagerUpdateStaffDto } = await import(
+      '../dist/modules/branch-manager/manager.dto.js'
+    );
+    const opts = { whitelist: true, forbidNonWhitelisted: true };
+    const create = plainToInstance(ManagerCreateStaffDto, {
+      email: 'a@example.com', firstName: 'An', lastName: 'Nguyen', role: 'CASHIER',
+    });
+    assert.deepEqual(await validate(create, opts), []);
+    const typed = plainToInstance(ManagerCreateStaffDto, {
+      email: 'a@example.com', firstName: 'An', lastName: 'Nguyen', role: 'CASHIER', employeeCode: 'X',
+    });
+    assert.ok((await validate(typed, opts)).some((e) => e.property === 'employeeCode'));
+    const edit = plainToInstance(ManagerUpdateStaffDto, { employeeCode: 'X' });
+    assert.ok((await validate(edit, opts)).some((e) => e.property === 'employeeCode'));
+  });
   for (const role of ['MANAGER'])
     it(`Owner invites ${role} with no exposed password or token`, async () => {
       const f = fixture();

@@ -17,6 +17,11 @@ import { accountFootprint, applyRemoval, assertRemovable, decideMode, maskEmail,
 
 const roles: readonly string[] = [AppRole.MANAGER, AppRole.CASHIER, AppRole.BARISTA];
 const ttl = 24 * 60 * 60 * 1000;
+
+/** Internal, system-generated employee code. Users never type or see it. */
+export const newEmployeeCode = (): string =>
+  `EMP-${randomUUID().replaceAll('-', '').slice(0, 16).toUpperCase()}`;
+
 export const staffAccountSelect = {
   id: true,
   branchId: true,
@@ -46,7 +51,6 @@ type InviteInput = {
   email: string;
   firstName: string;
   lastName: string;
-  employeeCode?: string;
   phone?: string;
   jobTitle?: string;
   dateOfBirth?: string;
@@ -239,9 +243,7 @@ export class StaffAccountsService {
       const account = await tx.employee.create({
         data: {
           branch: { connect: { id: branch.id } },
-          employeeCode:
-            dto.employeeCode?.trim().toUpperCase() ??
-            `EMP-${randomUUID().replaceAll('-', '').slice(0, 16)}`,
+          employeeCode: newEmployeeCode(),
           firstName: dto.firstName.trim(),
           lastName: dto.lastName.trim(),
           jobTitle: dto.jobTitle,
