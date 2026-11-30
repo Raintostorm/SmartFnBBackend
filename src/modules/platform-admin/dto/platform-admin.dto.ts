@@ -24,6 +24,9 @@ import {
   SubscriptionCheckoutStatus,
 } from '../../../generated/prisma/client.js';
 
+/** Vietnamese tax code (MST): 10 digits, or 13 digits with an optional dash before the branch suffix. */
+export const VN_TAX_CODE = /^\d{10}(-?\d{3})?$/;
+
 export class SubmitRegistrationApplicationDto {
   @ApiProperty({ example: 'Smart F&B Company', maxLength: 150 })
   @IsString()
@@ -31,10 +34,14 @@ export class SubmitRegistrationApplicationDto {
   @MaxLength(150)
   businessName!: string;
 
-  @ApiPropertyOptional({ example: '0312345678', maxLength: 50 })
+  @ApiPropertyOptional({
+    example: '0312345678',
+    description: 'Vietnamese tax code: 10 digits, or 13 digits (0312345678-001 or 0312345678001)',
+  })
+  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))
   @IsOptional()
   @IsString()
-  @MaxLength(50)
+  @Matches(VN_TAX_CODE, { message: 'taxCode must be 10 or 13 digits (e.g. 0312345678 or 0312345678-001)' })
   taxCode?: string;
 
   @ApiProperty({ example: 'Nguyen Van An', maxLength: 150 })
@@ -254,14 +261,14 @@ export class CreateServicePlanDto {
   })
   @IsBoolean()
   multiBranchComparisonEnabled!: boolean;
-}
 
-export class UpdateServicePlanDto extends PartialType(CreateServicePlanDto) {
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ default: true, description: 'On sale: shown on the public registration form' })
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
 }
+
+export class UpdateServicePlanDto extends PartialType(CreateServicePlanDto) {}
 
 export class RenewSubscriptionDto {
   @ApiProperty({ example: 1, minimum: 1, maximum: 60 })

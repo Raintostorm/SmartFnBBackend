@@ -226,7 +226,30 @@ export class PlatformAdminService {
     if (!application) {
       throw new NotFoundException('Registration application not found');
     }
-    return application;
+    return { ...application, taxCodeMatches: await this.taxCodeMatches(application) };
+  }
+
+  /**
+   * Other applications and businesses with the same tax code (digits only, so "0312345678-001"
+   * matches "0312345678001"). A warning for Platform Staff; it never blocks approval.
+   */
+  private async taxCodeMatches(application: { id: string; taxCode: string | null; approvedChainId: string | null }) {
+    const digits = application.taxCode?.replace(/\D/g, '') ?? '';
+    if (!digits) return { applications: [], businesses: [] };
+    const [applications, businesses] = await Promise.all([
+      this.prisma.$queryRaw<Array<{ id: string; applicationCode: string; businessName: string; status: string; createdAt: Date }>>`
+        SELECT id, application_code AS "applicationCode", business_name AS "businessName", status::text AS status, created_at AS "createdAt"
+        FROM registration_applications
+        WHERE id <> ${application.id}::uuid AND regexp_replace(COALESCE(tax_code, ''), '[^0-9]', '', 'g') = ${digits}
+        ORDER BY created_at DESC LIMIT 10`,
+      this.prisma.$queryRaw<Array<{ id: string; code: string; name: string; status: string }>>`
+        SELECT id, code, name, status::text AS status
+        FROM restaurant_chains
+        WHERE deleted_at IS NULL AND regexp_replace(COALESCE(tax_code, ''), '[^0-9]', '', 'g') = ${digits}
+          AND (${application.approvedChainId}::uuid IS NULL OR id <> ${application.approvedChainId}::uuid)
+        ORDER BY created_at DESC LIMIT 10`,
+    ]);
+    return { applications, businesses };
   }
 
   async approveRegistrationApplication(
