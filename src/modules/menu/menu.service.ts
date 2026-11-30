@@ -749,7 +749,7 @@ export class MenuService {
     }
     await this.getItemOrFail(branch.chainId, itemId);
 
-    return this.prisma.branchMenuItem.upsert({
+    const saved = await this.prisma.branchMenuItem.upsert({
       where: { branchId_menuItemId: { branchId, menuItemId: itemId } },
       create: {
         branchId,
@@ -761,6 +761,14 @@ export class MenuService {
       },
       update: { ...dto, updatedById: user.employeeId },
     });
+    // POS and barista screens of the branch reload their menu.
+    this.realtime.branch(branchId, 'menu.availability.changed', {
+      menuItemId: itemId,
+      isEnabled: saved.isEnabled,
+      isAvailable: saved.isAvailable,
+      remainingPortions: saved.remainingPortions,
+    });
+    return saved;
   }
 
   async setBranchPrice(
