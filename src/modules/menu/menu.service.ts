@@ -528,11 +528,13 @@ export class MenuService {
     await this.branchAccess.assertCanManageChain(user, chainId);
     await this.getItemOrFail(chainId, itemId);
 
-    return this.prisma.menuItem.update({
+    const saved = await this.prisma.menuItem.update({
       where: { id: itemId },
       data: { isActive: dto.isActive },
       select: itemSelect,
     });
+    await this.notifyItemBranches(itemId, { isActive: saved.isActive });
+    return saved;
   }
 
   async deleteItem(chainId: string, itemId: string, user: AuthenticatedUser) {
@@ -550,6 +552,7 @@ export class MenuService {
         data: { isEnabled: false, isAvailable: false },
       });
     });
+    await this.notifyItemBranches(itemId, { deleted: true });
     return { message: 'Menu item deleted successfully' };
   }
 
@@ -621,8 +624,23 @@ export class MenuService {
         });
       }
     });
+    // both the branches just switched off and the ones that now carry the item
+    await this.notifyItemBranches(itemId, { branchesChanged: true });
 
     return this.listItemBranches(chainId, itemId, user);
+  }
+
+  /**
+   * POS and barista screens of every branch that carries (or just stopped carrying) the item
+   * reload their menu. Best effort: the change is already saved, so a failed lookup is not an error.
+   */
+  private async notifyItemBranches(itemId: string, data: Record<string, unknown>) {
+    const branches = await this.prisma.branchMenuItem
+      .findMany({ where: { menuItemId: itemId }, select: { branchId: true } })
+      .catch(() => []);
+    for (const { branchId } of branches) {
+      this.realtime.branch(branchId, 'menu.availability.changed', { menuItemId: itemId, ...data });
+    }
   }
 
   async listItemOptionGroups(chainId: string, itemId: string, user: AuthenticatedUser) {
