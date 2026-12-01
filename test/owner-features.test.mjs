@@ -614,6 +614,30 @@ describe('Chain menu boundaries', () => {
       (error) => error?.getStatus?.() === 400,
     );
   });
+
+  it('tells every branch carrying an item when the chain switches it off', async () => {
+    const events = [];
+    const service = new MenuService(
+      {
+        menuItem: {
+          findFirst: async () => ({ id: 'item-one', sku: 'RICE', name: 'Cơm', isActive: true }),
+          update: async () => ({ id: 'item-one', isActive: false }),
+        },
+        branchMenuItem: {
+          findMany: async () => [{ branchId: 'branch-one' }, { branchId: 'branch-two' }],
+        },
+      },
+      { assertCanManageChain: async () => undefined },
+      { branch: (branchId, type, data) => events.push({ branchId, type, data }) },
+    );
+
+    await service.setItemActive('chain-one', 'item-one', { isActive: false }, owner);
+
+    assert.deepEqual(events, [
+      { branchId: 'branch-one', type: 'menu.availability.changed', data: { menuItemId: 'item-one', isActive: false } },
+      { branchId: 'branch-two', type: 'menu.availability.changed', data: { menuItemId: 'item-one', isActive: false } },
+    ]);
+  });
 });
 
 describe('Report range validation', () => {
