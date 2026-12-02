@@ -320,12 +320,21 @@ export class RealtimeGateway implements OnGatewayConnection {
       raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
     const count = (raw: unknown, max: number) =>
       Math.max(1, Math.min(max, Math.floor(Number(raw) || 1)));
+    // Ảnh món cho màn hình khách: chỉ nhận file tải lên `/uploads/...` hoặc URL http(s), không nhận data:
+    const image = (raw: unknown) => {
+      const url = text(raw, 500);
+      return url && /^(\/uploads\/|https?:\/\/)/i.test(url) ? url : undefined;
+    };
     // Chi tiết có cấu trúc cho màn hình khách: size, tuỳ chọn, topping, món trong combo.
     const detailOptions = (raw: unknown) =>
       Array.isArray(raw)
         ? raw.slice(0, 20).flatMap((option) => {
             const label = text(record(option).label, 100);
-            return label ? [{ label, isDefault: record(option).isDefault === true }] : [];
+            // tên nhóm tuỳ chọn để màn hình khách hiện "Đường: Ít đường"
+            const group = text(record(option).group, 50);
+            return label
+              ? [{ ...(group ? { group } : {}), label, isDefault: record(option).isDefault === true }]
+              : [];
           })
         : [];
     const detailToppings = (raw: unknown) =>
@@ -339,17 +348,22 @@ export class RealtimeGateway implements OnGatewayConnection {
       if (!raw || typeof raw !== 'object') return undefined;
       const detail = record(raw);
       const size = text(detail.size, 50);
+      const sizeGroup = text(detail.sizeGroup, 50);
       const components = Array.isArray(detail.components)
         ? detail.components.slice(0, 20).flatMap((component) => {
             const part = record(component);
             const name = text(part.name, 150);
             if (!name) return [];
             const partSize = text(part.size, 50);
+            const partSizeGroup = text(part.sizeGroup, 50);
+            const partImage = image(part.image);
             return [
               {
                 name,
                 quantity: count(part.quantity, 99),
                 ...(partSize ? { size: partSize } : {}),
+                ...(partSize && partSizeGroup ? { sizeGroup: partSizeGroup } : {}),
+                ...(partImage ? { image: partImage } : {}),
                 options: detailOptions(part.options),
                 toppings: detailToppings(part.toppings),
               },
@@ -358,6 +372,7 @@ export class RealtimeGateway implements OnGatewayConnection {
         : [];
       return {
         ...(size ? { size } : {}),
+        ...(size && sizeGroup ? { sizeGroup } : {}),
         options: detailOptions(detail.options),
         toppings: detailToppings(detail.toppings),
         ...(components.length ? { components } : {}),
@@ -383,6 +398,7 @@ export class RealtimeGateway implements OnGatewayConnection {
             options,
             ...(detail ? { detail } : {}),
             ...(text(item.note, 500) ? { note: text(item.note, 500) } : {}),
+            ...(image(item.image) ? { image: image(item.image) } : {}),
           };
         })
       : [];
