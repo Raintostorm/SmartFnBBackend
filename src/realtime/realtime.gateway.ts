@@ -173,14 +173,15 @@ export class RealtimeGateway implements OnGatewayConnection {
     this.server?.to(this.callingDisplayRoom(branchId)).emit('operations.updated', event);
   }
 
-  async disconnectDevice(deviceId: string) {
+  /** `reason` lets the display explain why it was dropped (e.g. `CASHIER_LOGOUT`). */
+  async disconnectDevice(deviceId: string, reason?: string) {
     if (!this.server) return 0;
     const sockets = await this.server.fetchSockets();
     const matches = sockets.filter(
       (socket) => (socket.data as AuthenticatedSocket['data']).device?.id === deviceId,
     );
     for (const socket of matches) {
-      socket.emit('device.revoked', { deviceId, occurredAt: new Date().toISOString() });
+      socket.emit('device.revoked', { deviceId, reason, occurredAt: new Date().toISOString() });
       socket.disconnect(true);
     }
     return matches.length;
