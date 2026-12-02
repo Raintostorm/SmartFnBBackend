@@ -381,13 +381,49 @@ export class PlatformAdminService {
   }
 
   async getActivationCheckout(token: string, checkoutId: string) {
-    const application = await this.findActivation(token, true);
-    const checkout = await this.prisma.registrationCheckout.findFirst({ where: { id: checkoutId, applicationId: application.id } });
+    let application = await this.findActivation(token, true);
+    let checkout = await this.prisma.registrationCheckout.findFirst({ where: { id: checkoutId, applicationId: application.id } });
     if (!checkout) throw new NotFoundException('Activation checkout not found');
+    // Do not wait for the PayOS webhook: ask PayOS directly and activate as soon as the money is recorded.
+    if (await this.recheckActivationPayment(checkout)) {
+      checkout = await this.prisma.registrationCheckout.findUniqueOrThrow({ where: { id: checkout.id } });
+      application = await this.prisma.registrationApplication.findUniqueOrThrow({ where: { id: application.id }, include: { approvedPlan: { select: servicePlanSelect } } });
+    }
     const mail = checkout.status === 'PAID' && application.ownerUserId
       ? await this.prisma.emailOutbox.findFirst({ where: { recipient: application.representativeEmail, template: 'OWNER_ACCOUNT_CREATED', createdAt: { gte: checkout.createdAt } }, orderBy: { createdAt: 'asc' }, select: { status: true } })
       : null;
     return { id: checkout.id, status: checkout.status, checkoutUrl: checkout.checkoutUrl, reviewReason: checkout.reviewReason, emailStatus: mail?.status ?? 'PENDING' };
+  }
+
+  /** Last PayOS status read per activation checkout, so page polling cannot hammer PayOS. */
+  private readonly activationRechecks = new Map<string, number>();
+  static readonly ACTIVATION_RECHECK_INTERVAL_MS = 3_000;
+
+  /**
+   * Server-to-server PayOS status read for a pending activation checkout. When PayOS has recorded
+   * money, run the same idempotent completion as the webhook (amount and state are re-checked there).
+   * Never trusts the browser's return URL. Returns true when a completion was attempted.
+   */
+  private async recheckActivationPayment(checkout: { id: string; status: string; checkoutUrl: string | null; paymentLinkId: string | null; providerOrderCode: string }): Promise<boolean> {
+    if (checkout.status !== 'PENDING' || !checkout.checkoutUrl) return false;
+    const now = Date.now();
+    const last = this.activationRechecks.get(checkout.id) ?? 0;
+    if (now - last < PlatformAdminService.ACTIVATION_RECHECK_INTERVAL_MS) return false;
+    this.activationRechecks.set(checkout.id, now);
+    if (this.activationRechecks.size > 1_000) {
+      for (const [id, at] of this.activationRechecks) if (now - at > 60_000) this.activationRechecks.delete(id);
+    }
+    try {
+      const state = await this.payos.getPayment(this.payosCredentials(), checkout.paymentLinkId ?? checkout.providerOrderCode);
+      const paid = Number(state.amountPaid ?? 0);
+      if (state.status !== 'PAID' && !(paid > 0)) return false;
+      const amount = Number.isSafeInteger(paid) && paid > 0 ? paid : Number(state.amount);
+      await this.completePaidActivation(checkout.providerOrderCode, amount);
+      return true;
+    } catch {
+      // PayOS unreachable or a concurrent completion: keep PENDING; the next poll or the webhook finishes it.
+      return false;
+    }
   }
 
   async completePaidActivation(orderCode: string, amount: number): Promise<boolean> {
