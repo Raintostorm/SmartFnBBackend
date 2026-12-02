@@ -15,6 +15,8 @@ export function configureApplication(app: INestApplication): void {
   app.enableCors({
     origin: corsOrigins.length > 0 ? corsOrigins : true,
     credentials: true,
+    // giờ server cho màn pha chế (counter-operations.controller) — trình duyệt chỉ cho JS đọc header được liệt kê
+    exposedHeaders: ['X-Server-Time'],
   });
   const importsPath = `/${apiPrefix}/restaurant-chains/:chainId/menu-imports`;
   // Nest detects global parsers by middleware name. Keep the scoped parser inside a router.

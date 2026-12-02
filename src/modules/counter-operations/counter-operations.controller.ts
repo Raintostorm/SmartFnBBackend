@@ -1,5 +1,6 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
 import {
   ApiAuthenticatedOperation,
   ApiStandardMutationErrors,
@@ -25,6 +26,14 @@ import {
   PrintJobResultDto,
   StartPreparationBatchDto,
 } from './dto/counter-operations.dto.js';
+
+/**
+ * Giờ server (epoch ms) gửi kèm danh sách của màn pha chế: app tính "Chờ x phút" bằng giờ server
+ * thay vì đồng hồ tablet, nên tablet chạy lệch giờ vẫn đếm đúng.
+ */
+function setServerTimeHeader(response: Response) {
+  response.setHeader('X-Server-Time', String(Date.now()));
+}
 
 @ApiBearerAuth(SWAGGER_ACCESS_TOKEN)
 @ApiAuthenticatedOperation()
@@ -292,14 +301,18 @@ export class BaristaController {
 
   @Get('queue')
   @ApiOperation({ summary: 'List paid preparation units grouped into fair batches' })
-  queue(@CurrentUser() user: AuthenticatedUser) {
-    return this.service.baristaQueue(user);
+  async queue(@CurrentUser() user: AuthenticatedUser, @Res({ passthrough: true }) response: Response) {
+    const batches = await this.service.baristaQueue(user);
+    setServerTimeHeader(response);
+    return batches;
   }
 
   @Get('ready-orders')
   @ApiOperation({ summary: 'List paid counter orders ready to hand to customers' })
-  readyOrders(@CurrentUser() user: AuthenticatedUser) {
-    return this.service.baristaReadyOrders(user);
+  async readyOrders(@CurrentUser() user: AuthenticatedUser, @Res({ passthrough: true }) response: Response) {
+    const orders = await this.service.baristaReadyOrders(user);
+    setServerTimeHeader(response);
+    return orders;
   }
 
   @Post('batches/start')
