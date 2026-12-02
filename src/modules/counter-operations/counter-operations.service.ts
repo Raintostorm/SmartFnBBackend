@@ -965,7 +965,8 @@ export class CounterOperationsService {
         readyAt: true,
         pagerNumber: true,
         pagerNotifiedAt: true,
-        items: { select: { id: true, itemName: true, quantity: true } },
+        // menuItemId: màn pha chế hiện ảnh món trong cột Sẵn sàng nhận
+        items: { select: { id: true, itemName: true, quantity: true, menuItemId: true } },
       },
       orderBy: { readyAt: 'asc' },
     });
