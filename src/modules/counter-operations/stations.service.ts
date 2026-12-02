@@ -463,6 +463,33 @@ export class StationsService {
     return { revoked: true };
   }
 
+  /**
+   * Cashier signs out of a station → drop the customer display paired with it so the next cashier
+   * pairs again. Idempotent (nothing paired = `revoked: 0`) and deliberately skips the subscription
+   * write check: signing out must always work.
+   */
+  async disconnectCustomerDisplay(
+    user: AuthenticatedUser,
+    stationId: string,
+    reason = 'CASHIER_LOGOUT',
+  ) {
+    const actor = this.employee(user);
+    const where = {
+      stationId,
+      branchId: actor.branchId,
+      type: DisplayDeviceType.CUSTOMER_DISPLAY,
+      revokedAt: null,
+    };
+    const devices = await this.prisma.displayDevice.findMany({ where, select: { id: true } });
+    if (!devices.length) return { revoked: 0 };
+    await this.prisma.displayDevice.updateMany({
+      where: { ...where, id: { in: devices.map((device) => device.id) } },
+      data: { revokedAt: new Date() },
+    });
+    for (const device of devices) await this.realtime?.revokeDevice(device.id, reason);
+    return { revoked: devices.length };
+  }
+
   private hash(value: string) {
     return createHash('sha256').update(value).digest('hex');
   }

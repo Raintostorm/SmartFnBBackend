@@ -40,7 +40,7 @@ export class RealtimePublisher {
     });
   }
 
-  revokeDevice(deviceId: string) {
-    return this.gateway.disconnectDevice(deviceId);
+  revokeDevice(deviceId: string, reason?: string) {
+    return this.gateway.disconnectDevice(deviceId, reason);
   }
 }

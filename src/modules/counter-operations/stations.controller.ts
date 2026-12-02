@@ -147,4 +147,18 @@ export class StationsController {
   ) {
     return this.stations.revoke(user, id);
   }
+
+  @Delete('stations/:stationId/customer-display')
+  @ApiBearerAuth(SWAGGER_ACCESS_TOKEN)
+  @ApiAuthenticatedOperation()
+  @Roles(AppRole.MANAGER, AppRole.CASHIER)
+  @ApiOperation({
+    summary: 'Disconnect the customer display paired with a station (cashier sign-out)',
+  })
+  disconnectCustomerDisplay(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('stationId', new ParseUUIDPipe()) stationId: string,
+  ) {
+    return this.stations.disconnectCustomerDisplay(user, stationId);
+  }
 }
