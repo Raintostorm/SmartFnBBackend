@@ -12,6 +12,7 @@ import {
   Prisma,
   RestaurantChainStatus,
 } from '../../generated/prisma/client.js';
+import { randomCode } from '../../common/auto-code.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { AppRole } from '../auth/app-role.enum.js';
 import type { AuthenticatedUser } from '../auth/auth.interfaces.js';
@@ -160,14 +161,18 @@ export class BranchesService {
   async createBranch(chainId: string, dto: CreateBranchDto, user: AuthenticatedUser) {
     await this.branchAccess.assertCanManageChain(user, chainId);
     await this.ensureChainExists(chainId);
-    const { openTime, closeTime, assignWholeMenu, ...branchData } = dto;
+    const { openTime, closeTime, assignWholeMenu, code: requestedCode, ...rest } = dto;
     const weeklyHours = this.buildWeeklyHours(openTime, closeTime);
-    const duplicate = await this.prisma.branch.count({
-      where: { code: dto.code, deletedAt: null },
-    });
-    if (duplicate > 0) {
-      throw new ConflictException('Branch code already exists');
+    if (requestedCode) {
+      const duplicate = await this.prisma.branch.count({
+        where: { code: requestedCode, deletedAt: null },
+      });
+      if (duplicate > 0) {
+        throw new ConflictException('Branch code already exists');
+      }
     }
+    // Users no longer type a branch code: generate one (branch codes are unique across the platform).
+    const branchData = { ...rest, code: requestedCode ?? (await this.newBranchCode()) };
     await this.planQuota.getActivePlan(chainId);
 
     // Count and create under the chain quota lock so two concurrent requests cannot both pass.
@@ -191,6 +196,14 @@ export class BranchesService {
         return branch;
       }),
     );
+  }
+
+  private async newBranchCode(): Promise<string> {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const code = randomCode('CN');
+      if ((await this.prisma.branch.count({ where: { code } })) === 0) return code;
+    }
+    throw new ConflictException('Could not generate a branch code; please retry');
   }
 
   /** Chains the current OWNER is assigned to, with the live plan usage for each. */
