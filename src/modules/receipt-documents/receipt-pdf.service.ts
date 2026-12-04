@@ -43,8 +43,22 @@ export interface ReceiptPdfSnapshot {
   logo?: Buffer | null;
 }
 
-/** Khung logo ở đầu phiếu (pt): rộng hết vùng in 144pt (trang 164pt, lề 10pt), cao tối đa 44pt. */
+/** Khung logo ngang ở đầu phiếu (pt): rộng hết vùng in 144pt (trang 164pt, lề 10pt), cao tối đa 44pt. */
 const LOGO_BOX = { width: 144, height: 44 } as const;
+
+/**
+ * Logo dọc / vuông (vd. logo mặc định của nền tảng) nằm bên trái đầu phiếu, thông tin quán bên phải: khung logo rộng 48pt,
+ * cao tối đa 64pt, cách cột chữ 6pt → cột chữ x 64 → 154 (rộng 90pt).
+ */
+const LOGO_SIDE = { width: 48, height: 64, gap: 6 } as const;
+
+/** Logo rộng hơn mức này (rộng / cao) đặt bên trái sẽ quá nhỏ → vẫn để trên cùng, chữ canh giữa bên dưới. */
+const WIDE_LOGO_RATIO = 1.6;
+
+/** Ảnh PDFKit đã đọc (có kích thước gốc, px) — mở một lần để biết tỉ lệ rồi vẽ lại chính ảnh đó. */
+type PdfImage = { width: number; height: number };
+
+type ReceiptSeller = ReceiptPdfSnapshot['seller'];
 
 /**
  * Bảng món 2 cột trên vùng in 144pt (x 10 → 154): trái là tên món + số lượng × đơn giá, phải là thành tiền canh phải.
@@ -54,6 +68,23 @@ const TABLE = { left: 10, leftWidth: 96, right: 108, rightWidth: 46 } as const;
 
 /** Dòng ghi nguồn in ở cuối mọi bill (giống bill dựng trên app thu ngân và bản xem trước trên web). */
 export const POWERED_BY = 'Powered by Smart F&B Platform';
+
+/**
+ * Nội dung mã QR Wi-Fi (định dạng chuẩn `WIFI:T:…;S:…;P:…;;`): điện thoại quét bằng camera là hiện nút kết nối, như tự
+ * chọn mạng rồi nhập mật khẩu. Có mật khẩu thì `T:WPA` (dùng chung cho WPA/WPA2/WPA3 cá nhân), không có thì `T:nopass`
+ * — thiếu `T` nhiều máy hiểu là mạng không mật khẩu và kết nối hỏng. Các ký tự \ ; , : " phải thêm \ phía trước.
+ * Không có tên Wi-Fi thì không có mã. Giống `wifiQrPayload` của app thu ngân và web.
+ */
+export function wifiQrPayload(name: string | null | undefined, password: string | null | undefined): string | null {
+  const ssid = name?.trim();
+  if (!ssid) return null;
+  const escape = (value: string) => value.replace(/[\\;,:"]/g, (char) => `\\${char}`);
+  const secret = password?.trim();
+  return secret ? `WIFI:T:WPA;S:${escape(ssid)};P:${escape(secret)};;` : `WIFI:T:nopass;S:${escape(ssid)};;`;
+}
+
+/** Mã QR cuối phiếu (Wi-Fi, đánh giá quán): một mã rộng 70pt; hai mã đặt cạnh nhau, mỗi mã 62pt, để phiếu không dài thêm. */
+const QR_SIZE = { single: 70, pair: 62 } as const;
 
 /** Nhãn tiếng Việt của hình thức thanh toán (BE lưu mã enum). */
 const PAYMENT_LABEL: Record<string, string> = {
@@ -66,11 +97,31 @@ const PAYMENT_LABEL: Record<string, string> = {
 
 type ReceiptItem = ReceiptPdfSnapshot['items'][number];
 
+/** Snapshot một tuỳ chọn / topping trong `selectedOptions` của dòng đơn. */
+type OptionSnapshot = {
+  name?: string;
+  kind?: string;
+  groupCode?: string | null;
+  groupName?: string | null;
+  quantity?: number | string;
+};
+
+/** Vùng chữ của một món (rộng hết vùng in), thụt lề món con của combo (sau vạch dọc) và chỗ chấm đầu dòng. */
+const ITEM_WIDTH = 144;
+const COMBO_INDENT = 7;
+const BULLET_INDENT = 6;
+
 @Injectable()
 export class ReceiptPdfService {
   async render(receipt: ReceiptPdfSnapshot): Promise<Buffer> {
     const { footer } = receipt;
-    const qr = footer.reviewUrl ? await QRCode.toBuffer(footer.reviewUrl, { margin: 1 }) : null;
+    const wifi = wifiQrPayload(footer.wifiName, footer.wifiPassword);
+    const codes = [
+      ...(wifi ? [{ image: await QRCode.toBuffer(wifi, { margin: 1 }), label: 'Quét để vào Wi-Fi' }] : []),
+      ...(footer.reviewUrl
+        ? [{ image: await QRCode.toBuffer(footer.reviewUrl, { margin: 1 }), label: 'Quét để đánh giá quán' }]
+        : []),
+    ];
     return new Promise<Buffer>((resolve, reject) => {
       const doc = new PDFDocument({ size: [164, 800], margin: 10, autoFirstPage: true });
       const chunks: Buffer[] = [];
@@ -78,13 +129,9 @@ export class ReceiptPdfService {
       doc.on('end', () => resolve(Buffer.concat(chunks)));
       doc.on('error', reject);
       doc.registerFont('Noto', regularFont).registerFont('NotoBold', boldFont);
-      if (receipt.logo) this.logo(doc, receipt.logo);
-      doc.font('NotoBold').fontSize(12).text(receipt.seller.name, { align: 'center' });
-      doc.font('Noto').fontSize(8).text(receipt.seller.branchName, { align: 'center' });
-      if (receipt.seller.address) doc.text(receipt.seller.address, { align: 'center' });
-      if (receipt.seller.phone) doc.text(`ĐT: ${receipt.seller.phone}`, { align: 'center' });
+      this.header(doc, receipt.seller, receipt.logo);
       this.rule(doc);
-      doc.font('NotoBold').fontSize(11).text('PHIẾU THANH TOÁN', { align: 'center' });
+      doc.font('NotoBold').fontSize(11).text('HÓA ĐƠN', { align: 'center' });
       if (receipt.tableNumber !== null) {
         doc.font('Noto').fontSize(9).text('SỐ BÀN', { align: 'center' });
         doc.font('NotoBold').fontSize(24).text(String(receipt.tableNumber), { align: 'center' });
@@ -113,13 +160,9 @@ export class ReceiptPdfService {
         if (footer.wifiName) doc.text(`Tên: ${footer.wifiName}`, { align: 'center' });
         if (footer.wifiPassword) doc.text(`Mật khẩu: ${footer.wifiPassword}`, { align: 'center' });
       }
-      if (qr) {
+      if (codes.length) {
         this.rule(doc);
-        // `image` không đẩy con trỏ xuống; đặt `y` ngay dưới ảnh thay vì `moveDown` để không chừa khoảng trắng lớn.
-        const qrTop = doc.y + 2;
-        doc.image(qr, (164 - 70) / 2, qrTop, { width: 70 });
-        doc.y = qrTop + 70 + 2;
-        doc.font('Noto').fontSize(7).text('Quét mã để đánh giá quán', { align: 'center' });
+        this.qrCodes(doc, codes);
       }
       this.rule(doc);
       doc.font('Noto').fontSize(7).text('Phiếu thanh toán nội bộ – không phải hóa đơn điện tử.', {
@@ -133,8 +176,12 @@ export class ReceiptPdfService {
   }
 
   /**
-   * Bảng món: dòng tiêu đề "Món | Thành tiền (₫)", mỗi món một hàng. Cột trái: tên món (đậm), dòng "SL: 2 × 30.000",
-   * tuỳ chọn, ghi chú và các món con của combo (thụt lề, không có giá riêng). Cột phải: thành tiền ngang hàng tên món.
+   * Bảng món theo kiểu giỏ hàng / màn hình khách / chi tiết đơn của app (không ảnh) — phải khớp `BillSheet` của app thu
+   * ngân (`print-sheets.tsx`) và bản xem trước của Store Manager (`ReceiptSettings.tsx`):
+   * - hàng đầu: số phần + tên món đậm ("2× Trà đào cam sả"; 1 phần thì chỉ tên) + khung size (vd. [Kích cỡ M]) bên trái,
+   *   thành tiền canh phải;
+   * - bên dưới (rộng hết vùng in): tuỳ chọn và topping gạch đầu dòng ("• Đường: Ít", "• Thêm Pudding ×2"); combo liệt kê
+   *   món con sau vạch dọc ("2× Trà đào" + khung size + gạch đầu dòng); ghi chú là một dòng gạch đầu dòng "• Ghi chú: Ít ngọt".
    */
   private itemsTable(doc: PDFKit.PDFDocument, items: ReceiptPdfSnapshot['items']) {
     const top = doc.y;
@@ -156,30 +203,120 @@ export class ReceiptPdfService {
   private itemRow(doc: PDFKit.PDFDocument, item: ReceiptItem, children: ReceiptItem[]) {
     const top = doc.y;
     const unit = Number(item.unitPrice.toString());
-    const left = (text: string, indent = 0) =>
-      doc.text(text, TABLE.left + indent, doc.y, { width: TABLE.leftWidth - indent });
+    const combo = children.length > 0 || item.lineType === 'COMBO';
+    const options = combo ? { lines: [] } : this.lineOptions(item.selectedOptions);
 
+    const name = `${item.quantity > 1 ? `${item.quantity}× ` : ''}${item.itemName}`;
+    this.nameWithSize(doc, name, options.size, TABLE.left, TABLE.leftWidth, 8);
+    const nameBottom = doc.y;
     doc.font('NotoBold').fontSize(8);
-    left(item.itemName);
-    doc.font('Noto').fontSize(7);
-    left(`SL: ${item.quantity} × ${this.number(unit)}`);
-    const options = item.lineType === 'COMBO' ? [] : this.optionLabels(item.selectedOptions);
-    if (options.length) left(options.join(', '));
-    if (item.specialInstructions) left(`Ghi chú: ${item.specialInstructions}`);
-    for (const child of children) {
-      left(`+ ${child.quantity} × ${child.itemName}`, 6);
-      const childOptions = this.optionLabels(child.selectedOptions);
-      if (childOptions.length) left(childOptions.join(', '), 12);
-    }
-    const leftBottom = doc.y;
+    doc.text(this.number(unit * item.quantity), TABLE.right, top, { width: TABLE.rightWidth, align: 'right' });
+    doc.y = Math.max(nameBottom, doc.y);
 
-    doc.font('NotoBold').fontSize(8);
-    doc.text(this.number(unit * item.quantity), TABLE.right, top, {
-      width: TABLE.rightWidth,
-      align: 'right',
-    });
+    if (children.length) this.comboParts(doc, item, children);
+    else this.bullets(doc, options.lines, TABLE.left, 7);
+    // ghi chú của cả combo được app gửi kèm món con đầu tiên (để pha chế thấy) → dòng combo lấy từ các món con
+    const note = combo
+      ? item.specialInstructions?.trim() ||
+        [...new Set(children.map((c) => c.specialInstructions?.trim()).filter(Boolean))].join('; ')
+      : item.specialInstructions?.trim();
+    if (note) this.bullets(doc, [`Ghi chú: ${note}`], TABLE.left, 7);
     doc.x = TABLE.left;
-    doc.y = Math.max(leftBottom, doc.y) + 2;
+    doc.y += 2;
+  }
+
+  /** Món con của combo: gộp món giống hệt nhau, số phần tính cho MỘT combo; vạch dọc bên trái gom nhóm. */
+  private comboParts(doc: PDFKit.PDFDocument, item: ReceiptItem, children: ReceiptItem[]) {
+    const perCombo = (qty: number) => (item.quantity > 0 && qty % item.quantity === 0 ? qty / item.quantity : qty);
+    const parts = new Map<string, { name: string; qty: number; size?: string; lines: string[] }>();
+    for (const child of children) {
+      const options = this.lineOptions(child.selectedOptions);
+      const key = [child.itemName, options.size ?? '', ...options.lines].join('|');
+      const found = parts.get(key);
+      if (found) found.qty += perCombo(child.quantity);
+      else parts.set(key, { name: child.itemName, qty: perCombo(child.quantity), ...options });
+    }
+    const x = TABLE.left + COMBO_INDENT;
+    const width = ITEM_WIDTH - COMBO_INDENT;
+    const top = doc.y + 1;
+    doc.y = top;
+    for (const part of parts.values()) {
+      this.nameWithSize(doc, `${part.qty > 1 ? `${part.qty}× ` : ''}${part.name}`, part.size, x, width, 7.5);
+      this.bullets(doc, part.lines, x, 6.5);
+      doc.y += 1;
+    }
+    doc.save().strokeColor('#000').lineWidth(1).moveTo(TABLE.left + 1.5, top).lineTo(TABLE.left + 1.5, doc.y - 1).stroke().restore();
+    doc.x = TABLE.left;
+  }
+
+  /**
+   * Tên món đậm, khung size ngay sau tên nếu vừa một dòng; tên dài thì khung xuống dòng dưới.
+   * Con trỏ dừng ở dưới tên (và khung).
+   */
+  private nameWithSize(
+    doc: PDFKit.PDFDocument,
+    name: string,
+    size: string | undefined,
+    x: number,
+    width: number,
+    fontSize: number,
+  ) {
+    const top = doc.y;
+    doc.font('NotoBold').fontSize(fontSize);
+    const nameWidth = doc.widthOfString(name);
+    const lineHeight = doc.currentLineHeight(true);
+    doc.text(name, x, top, { width });
+    const nameBottom = doc.y;
+    if (size) {
+      const badgeFont = fontSize - 1.5;
+      doc.fontSize(badgeFont);
+      const badgeWidth = doc.widthOfString(size) + 4;
+      const badgeHeight = doc.currentLineHeight(true) + 1;
+      // vừa một dòng với tên (tên không xuống dòng) thì đặt ngay sau tên, không thì xuống dòng dưới tên
+      const inline = nameWidth + 3 + badgeWidth <= width;
+      const bx = inline ? x + nameWidth + 3 : x;
+      const by = inline ? top + (lineHeight - badgeHeight) / 2 : nameBottom + 1;
+      doc.save().lineWidth(0.6).strokeColor('#000').roundedRect(bx, by, badgeWidth, badgeHeight, 1.5).stroke().restore();
+      doc.text(size, bx + 2, by + 0.5, { lineBreak: false });
+      doc.y = inline ? nameBottom : by + badgeHeight + 1;
+    } else {
+      doc.y = nameBottom;
+    }
+    doc.x = TABLE.left;
+  }
+
+  /** Tuỳ chọn / topping, mỗi cái một dòng có chấm đầu dòng. */
+  private bullets(doc: PDFKit.PDFDocument, lines: string[], x: number, fontSize: number) {
+    const width = TABLE.left + ITEM_WIDTH - x;
+    doc.font('Noto').fontSize(fontSize);
+    for (const line of lines) {
+      const top = doc.y;
+      doc.text('•', x, top, { width: BULLET_INDENT, lineBreak: false });
+      doc.text(line, x + BULLET_INDENT, top, { width: width - BULLET_INDENT });
+    }
+  }
+
+  /**
+   * Mã QR cuối phiếu, nhãn dưới từng mã: một mã thì canh giữa; hai mã thì chia đôi vùng in, mỗi mã giữa nửa của nó.
+   * `image` không đẩy con trỏ xuống → tự đặt `y` ngay dưới phần thấp nhất.
+   */
+  private qrCodes(doc: PDFKit.PDFDocument, codes: { image: Buffer; label: string }[]) {
+    const left = doc.page.margins.left;
+    const column = (doc.page.width - left - doc.page.margins.right) / codes.length;
+    const size = codes.length > 1 ? QR_SIZE.pair : QR_SIZE.single;
+    const top = doc.y + 2;
+    let bottom = top;
+    codes.forEach((code, index) => {
+      const x = left + column * index;
+      doc.image(code.image, x + (column - size) / 2, top, { width: size });
+      doc
+        .font('Noto')
+        .fontSize(codes.length > 1 ? 6.5 : 7)
+        .text(code.label, x, top + size + 2, { width: column, align: 'center' });
+      bottom = Math.max(bottom, doc.y);
+    });
+    doc.x = left;
+    doc.y = bottom;
   }
 
   /** Một dòng nhãn bên trái, giá trị canh phải (tổng tiền, thanh toán). */
@@ -214,11 +351,81 @@ export class ReceiptPdfService {
     return value.toLocaleString('vi-VN');
   }
 
-  /** Vẽ logo canh giữa trong khung cố định; ảnh hỏng thì bỏ qua để hoá đơn vẫn in được. */
-  private logo(doc: PDFKit.PDFDocument, image: Buffer) {
+  /**
+   * Đầu phiếu: logo + tên quán, chi nhánh, địa chỉ, SĐT.
+   * - Logo dọc / vuông: logo bên trái, thông tin quán canh trái bên phải; hai khối canh giữa nhau theo chiều dọc.
+   * - Logo ngang (rộng > 1,6 lần cao): logo trên cùng, chữ canh giữa bên dưới — đặt bên trái sẽ quá nhỏ.
+   * - Không có logo / ảnh hỏng: chữ canh giữa.
+   */
+  private header(doc: PDFKit.PDFDocument, seller: ReceiptSeller, logo: Buffer | null | undefined) {
+    const image = logo ? this.openImage(doc, logo) : null;
+    if (image && image.width / image.height <= WIDE_LOGO_RATIO) {
+      this.sideHeader(doc, seller, image);
+      return;
+    }
+    if (image) this.logo(doc, image);
+    doc.font('NotoBold').fontSize(12).text(seller.name, { align: 'center' });
+    doc.font('Noto').fontSize(8).text(seller.branchName, { align: 'center' });
+    if (seller.address) doc.text(seller.address, { align: 'center' });
+    if (seller.phone) doc.text(`ĐT: ${seller.phone}`, { align: 'center' });
+  }
+
+  /** Logo bên trái, thông tin quán bên phải (xem `LOGO_SIDE`). */
+  private sideHeader(doc: PDFKit.PDFDocument, seller: ReceiptSeller, image: PdfImage) {
+    const left = doc.page.margins.left;
+    const textX = left + LOGO_SIDE.width + LOGO_SIDE.gap;
+    const textWidth = doc.page.width - doc.page.margins.right - textX;
+    const lines = [
+      { text: seller.name, font: 'NotoBold', size: 11 },
+      { text: seller.branchName, font: 'Noto', size: 8 },
+      ...(seller.address ? [{ text: seller.address, font: 'Noto', size: 7 }] : []),
+      ...(seller.phone ? [{ text: `ĐT: ${seller.phone}`, font: 'Noto', size: 7 }] : []),
+    ].filter((line) => line.text);
+    const lineGap = 1;
+    const textHeight =
+      lines.reduce(
+        (sum, line) => sum + doc.font(line.font).fontSize(line.size).heightOfString(line.text, { width: textWidth }),
+        0,
+      ) +
+      lineGap * Math.max(0, lines.length - 1);
+    const scale = Math.min(LOGO_SIDE.width / image.width, LOGO_SIDE.height / image.height);
+    const logoWidth = image.width * scale;
+    const logoHeight = image.height * scale;
+    const top = doc.y;
+    const blockHeight = Math.max(logoHeight, textHeight);
+    try {
+      doc.image(image as unknown as Buffer, left + (LOGO_SIDE.width - logoWidth) / 2, top + (blockHeight - logoHeight) / 2, {
+        width: logoWidth,
+        height: logoHeight,
+      });
+    } catch {
+      // ảnh hỏng: bỏ logo, phiếu vẫn in được
+    }
+    let y = top + (blockHeight - textHeight) / 2;
+    for (const line of lines) {
+      doc.font(line.font).fontSize(line.size).text(line.text, textX, y, { width: textWidth });
+      y = doc.y + lineGap;
+    }
+    // `text(…, x, y)` dời con trỏ ngang sang cột chữ → trả về lề trái cho phần còn lại của phiếu
+    doc.x = left;
+    doc.y = top + blockHeight + 2;
+  }
+
+  /** Đọc ảnh logo (PNG/JPEG) để lấy kích thước; ảnh hỏng thì `null` để phiếu in không có logo. */
+  private openImage(doc: PDFKit.PDFDocument, data: Buffer): PdfImage | null {
+    try {
+      const image = (doc as unknown as { openImage(src: Buffer): PdfImage }).openImage(data);
+      return image.width > 0 && image.height > 0 ? image : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Vẽ logo ngang canh giữa trong khung cố định; ảnh hỏng thì bỏ qua để hoá đơn vẫn in được. */
+  private logo(doc: PDFKit.PDFDocument, image: PdfImage) {
     const top = doc.y;
     try {
-      doc.image(image, doc.page.margins.left, top, {
+      doc.image(image as unknown as Buffer, doc.page.margins.left, top, {
         fit: [LOGO_BOX.width, LOGO_BOX.height],
         align: 'center',
         valign: 'center',
@@ -243,16 +450,25 @@ export class ReceiptPdfService {
     return `${Number(value).toLocaleString('vi-VN')} ₫`;
   }
 
-  private optionLabels(value: unknown): string[] {
-    if (!Array.isArray(value)) return [];
-    return value
-      .map((item) =>
-        item && typeof item === 'object' && 'name' in item
-          ? 'kind' in item && item.kind === 'EXTRA' && 'quantity' in item
-            ? `+${item.quantity} ${item.name}`
-            : String(item.name)
-          : null,
-      )
-      .filter((item): item is string => Boolean(item));
+  /**
+   * Snapshot tuỳ chọn của dòng đơn → khung size + các dòng gạch đầu dòng, giống giỏ hàng của app: size (nhóm mã SIZE)
+   * thành "Kích cỡ M"; tuỳ chọn khác kèm tên nhóm "Đường: Ít"; topping "Thêm Pudding ×2" xếp sau cùng.
+   */
+  private lineOptions(value: unknown): { size?: string; lines: string[] } {
+    if (!Array.isArray(value)) return { lines: [] };
+    const snapshots = value.filter((x): x is OptionSnapshot => Boolean(x) && typeof x === 'object' && 'name' in x);
+    const isExtra = (o: OptionSnapshot) => o.kind === 'EXTRA' || String(o.groupCode ?? '').toUpperCase() === 'EXTRA';
+    const isSize = (o: OptionSnapshot) => !isExtra(o) && String(o.groupCode ?? '').toLowerCase() === 'size';
+    const size = snapshots.find(isSize);
+    const qty = (o: OptionSnapshot) => Number(o.quantity ?? 1);
+    return {
+      size: size ? [size.groupName, size.name].filter(Boolean).join(' ') : undefined,
+      lines: [
+        ...snapshots
+          .filter((o) => !isExtra(o) && !isSize(o))
+          .map((o) => (o.groupName ? `${o.groupName}: ${o.name}` : String(o.name))),
+        ...snapshots.filter(isExtra).map((o) => `Thêm ${o.name}${qty(o) > 1 ? ` ×${qty(o)}` : ''}`),
+      ],
+    };
   }
 }
