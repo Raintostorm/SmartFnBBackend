@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { ReceiptPdfService } from '../dist/modules/receipt-documents/receipt-pdf.service.js';
+import { ReceiptPdfService, wifiQrPayload } from '../dist/modules/receipt-documents/receipt-pdf.service.js';
 import { ReceiptRasterService } from '../dist/modules/receipt-documents/receipt-raster.service.js';
 import { loadReceiptLogo } from '../dist/modules/receipt-documents/receipt-logo.js';
 import QRCode from 'qrcode';
@@ -88,6 +88,26 @@ describe('Cashier archived receipt PDF', () => {
     // PDF cao cố định 800pt (≈ 3746px ở 768px rộng); phần trống cuối trang phải được cắt và không có khoảng trắng lớn quanh mã QR.
     assert.ok(height > 400 && height < 2200, `unexpected trimmed height ${height}`);
     assert.ok(png.length > 5_000);
+  });
+
+  it('builds a standard Wi-Fi QR payload with security type and escaped special characters', () => {
+    assert.equal(wifiQrPayload('Quan_Guest', 'matkhau123'), 'WIFI:T:WPA;S:Quan_Guest;P:matkhau123;;');
+    assert.equal(wifiQrPayload(' Cà phê ', null), 'WIFI:T:nopass;S:Cà phê;;');
+    assert.equal(wifiQrPayload('A;B', 'p:a,s"s\\'), 'WIFI:T:WPA;S:A\\;B;P:p\\:a\\,s\\"s\\\\;;');
+    assert.equal(wifiQrPayload(null, 'matkhau123'), null);
+    assert.equal(wifiQrPayload('   ', 'matkhau123'), null);
+  });
+
+  it('places the Wi-Fi and review QR codes side by side so the slip does not grow', async () => {
+    const pdf = new ReceiptPdfService();
+    const raster = new ReceiptRasterService();
+    const height = async (footer) =>
+      (await raster.render(await pdf.render({ ...sampleReceipt(), footer: { ...sampleReceipt().footer, ...footer } }))).readUInt32BE(20);
+    const both = await height({});
+    const reviewOnly = await height({ wifiName: null, wifiPassword: null });
+
+    // hai mã cạnh nhau thấp hơn một mã đơn (62pt so với 70pt), chỉ thêm khối chữ WIFI → không cao hơn hai mã xếp chồng
+    assert.ok(both - reviewOnly < 70 * (768 / 164), `wifi QR should not stack: ${both} vs ${reviewOnly}`);
   });
 });
 
