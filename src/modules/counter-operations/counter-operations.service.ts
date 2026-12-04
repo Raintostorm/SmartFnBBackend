@@ -747,9 +747,8 @@ export class CounterOperationsService {
     };
   }
 
-  async reprint(user: AuthenticatedUser, orderId: string, reason: string) {
+  async reprint(user: AuthenticatedUser, orderId: string, reason?: string) {
     const actor = this.employee(user);
-    if (reason.trim().length < 3) throw new BadRequestException('A reprint reason is required');
     const receipt = await this.receipt(user, orderId);
     const printJobs = [
       await this.prisma.printJob.create({
@@ -759,7 +758,8 @@ export class CounterOperationsService {
           type: PrintDocumentType.RECEIPT,
           printedById: actor.employeeId,
           isReprint: true,
-          reason: reason.trim(),
+          // lý do không còn bắt buộc; lượt in lại vẫn được ghi nhận (ai in, lúc nào)
+          reason: reason?.trim() || null,
         },
       }),
     ];

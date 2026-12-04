@@ -151,10 +151,12 @@ export class AvailabilityDto {
 }
 
 export class ReprintDto {
-  @ApiProperty({ minLength: 3, maxLength: 500 })
+  /** Không bắt buộc: thu ngân in lại hoá đơn ngay từ modal xem PDF, không cần nhập lý do. */
+  @ApiPropertyOptional({ maxLength: 500 })
+  @IsOptional()
   @IsString()
   @MaxLength(500)
-  reason!: string;
+  reason?: string;
 }
 
 export class PrintJobResultDto {
