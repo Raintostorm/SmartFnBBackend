@@ -2280,6 +2280,8 @@ model ComboComponent {
   name          String                 @db.VarChar(100)
   quantity      Int
   fixedSizeCode String?                @map("fixed_size_code") @db.VarChar(50)
+  /// Quy tắc tuỳ chọn trong combo: [{ groupCode, mode: FIXED|BLOCKED, optionCode? }]. Nhóm không có quy tắc = khách tự chọn.
+  optionRules   Json                   @default("[]") @map("option_rules")
   displayOrder  Int                    @default(0) @map("display_order")
   combo         Combo                  @relation(fields: [comboId], references: [id], onDelete: Cascade)
   choices       ComboComponentChoice[]

@@ -50,10 +50,16 @@ function fixture(change = () => {}) {
   change(row);
   const tx = {
     branchCombo: { findUnique: async () => row },
-    menuOption: {
+    menuOptionGroup: {
       findMany: async () => [
-        { id: 'size-m', code: 'M' },
-        { id: 'size-l', code: 'L' },
+        {
+          id: 'g-size', code: 'SIZE', isActive: true, minSelections: 1,
+          options: [
+            { id: 'size-m', code: 'M', isActive: true },
+            { id: 'size-l', code: 'L', isActive: true },
+          ],
+        },
+        { id: 'g-ice', code: 'DA', isActive: true, minSelections: 0, options: [{ id: 'ice-less', code: 'IT-DA', isActive: true }] },
       ],
     },
   };
@@ -114,7 +120,7 @@ test('reject hidden combo, unknown/duplicate component, foreign choice and fract
   );
 });
 test('fixed size is injected and conflicting size is rejected', async () => {
-  const { service, tx, price } = fixture((r) => (r.combo.components[1].fixedSizeCode = 'M'));
+  const { service, tx, price } = fixture((r) => (r.combo.components[1].optionRules = [{ groupCode: 'SIZE', mode: 'FIXED', optionCode: 'M' }]));
   let seen;
   await service.price(
     tx,

@@ -13,6 +13,13 @@ import type { AuthenticatedUser } from '../auth/auth.interfaces.js';
 import { comboSnapshot, writeChainAudit } from '../audit/chain-audit.js';
 import type { SaveComboDto, UpdateComboDto } from './combos.dto.js';
 import { replaceMenuImage, type MenuImageFile } from './menu-image.js';
+import {
+  applyOptionRules,
+  legacyFixedSizeCode,
+  normalizeOptionRules,
+  parseOptionRules,
+  type ComboOptionRule,
+} from './combo-option-rules.js';
 import type {
   AddCounterOrderItemDto,
   SelectedComboDto,
@@ -93,10 +100,15 @@ export class CombosService {
       )
         throw new BadRequestException('Valid combo name, category and price required');
       const components = (dto.components ??
-        old?.components?.map((c) => ({
+        old?.components?.map((c) => {
+          const saved = parseOptionRules(c.optionRules);
+          return {
           ...c,
+          // Dòng lưu trước khi có quy tắc: để trống thì size cố định cũ được đổi thành quy tắc.
+          optionRules: saved.length ? (saved as SaveComboDto['components'][number]['optionRules']) : undefined,
           choices: c.choices.map((x) => ({ ...x, surcharge: Number(x.surcharge) })),
-        })))!;
+          };
+        }))!;
       validateCombo(components);
       if (
         !(await tx.menuCategory.count({ where: { id: data.categoryId, chainId, deletedAt: null } }))
@@ -109,20 +121,12 @@ export class CombosService {
       });
       if (items.length !== ids.length)
         throw new BadRequestException('Component items must belong to this chain');
-      for (const component of components)
-        if (component.fixedSizeCode)
-          for (const choice of component.choices) {
-            const item = items.find((i) => i.id === choice.menuItemId)!;
-            if (
-              !item.optionGroups.some(
-                (l) =>
-                  l.group.code.toUpperCase().startsWith('SIZE') &&
-                  l.group.isActive &&
-                  l.group.options.some((o) => o.code === component.fixedSizeCode && o.isActive),
-              )
-            )
-              throw new BadRequestException('Fixed size must exist on every choice');
-          }
+      const rulesOf = components.map((component) =>
+        normalizeOptionRules(
+          { optionRules: (component.optionRules as ComboOptionRule[] | null | undefined) ?? null, fixedSizeCode: component.fixedSizeCode },
+          component.choices.map((choice) => items.find((i) => i.id === choice.menuItemId)!.optionGroups.map((l) => l.group)),
+        ),
+      );
       const fields = {
         categoryId: data.categoryId,
         name: data.name.trim(),
@@ -144,7 +148,9 @@ export class CombosService {
               type: c.type,
               name: c.name.trim(),
               quantity: c.quantity,
-              fixedSizeCode: c.fixedSizeCode,
+              // Cột cũ vẫn ghi để app chưa cập nhật còn ẩn đúng nhóm size.
+              fixedSizeCode: legacyFixedSizeCode(rulesOf[index]),
+              optionRules: rulesOf[index] as Prisma.InputJsonValue,
               displayOrder: c.displayOrder ?? index,
               choices: {
                 create: c.choices.map((x) => ({
@@ -280,6 +286,7 @@ export class CombosService {
     return rows.map((row) => {
       const components = row.combo.components.map((c) => ({
         ...c,
+        optionRules: parseOptionRules(c.optionRules),
         choices: c.choices.map((choice) => {
           const item = items.find((i) => i.id === choice.menuItemId)!,
             b = item.branchAvailability[0];
@@ -288,18 +295,18 @@ export class CombosService {
             b.isEnabled &&
             b.isAvailable &&
             (b.remainingPortions === null || b.remainingPortions >= c.quantity);
-          const sizeOk =
-            !c.fixedSizeCode ||
-            item.optionGroups.some(
-              (l) =>
-                l.group.code.toUpperCase().startsWith('SIZE') &&
-                l.group.isActive &&
-                l.group.options.some(
-                  (o) =>
-                    o.code === c.fixedSizeCode &&
-                    o.isActive &&
-                    !o.branchAvailability.some((a) => !a.isAvailable),
-                ),
+          // Lựa chọn cố định phải còn bán ở chi nhánh thì món mới bán được trong combo.
+          const fixedOk = parseOptionRules(c.optionRules)
+            .filter((r) => r.mode === 'FIXED')
+            .every((r) =>
+              item.optionGroups.some(
+                (l) =>
+                  l.group.isActive &&
+                  l.group.code.toUpperCase() === r.groupCode.toUpperCase() &&
+                  l.group.options.some(
+                    (o) => o.code === r.optionCode && o.isActive && !o.branchAvailability.some((a) => !a.isAvailable),
+                  ),
+              ),
             );
           return {
             ...choice,
@@ -307,7 +314,7 @@ export class CombosService {
             itemName: item.name,
             menuItem: undefined,
             effectiveAvailable:
-              item.isActive && item.isAvailable && !item.deletedAt && stockOk && sizeOk,
+              item.isActive && item.isAvailable && !item.deletedAt && stockOk && fixedOk,
           };
         }),
       }));
@@ -359,22 +366,15 @@ export class CombosService {
         ? c.choices.find((x) => x.menuItemId === selection.menuItemId)
         : c.choices.find((x) => x.isDefault);
       if (!choice) throw new BadRequestException('Selected item is not a choice of this component');
+      const rules = parseOptionRules(c.optionRules);
       let optionIds = selection?.optionIds ?? [];
-      if (c.fixedSizeCode) {
-        const sizes = await tx.menuOption.findMany({
-          where: {
-            isActive: true,
-            group: {
-              isActive: true,
-              code: { startsWith: 'SIZE' },
-              menuItems: { some: { menuItemId: choice.menuItemId } },
-            },
-          },
+      let fixedIds: string[] = [];
+      if (rules.length) {
+        const groups = await tx.menuOptionGroup.findMany({
+          where: { isActive: true, menuItems: { some: { menuItemId: choice.menuItemId } } },
+          include: { options: true },
         });
-        const fixed = sizes.find((x) => x.code === c.fixedSizeCode);
-        if (!fixed || optionIds.some((id) => sizes.some((x) => x.id === id && x.id !== fixed.id)))
-          throw new ConflictException('Component size is fixed or unavailable');
-        optionIds = [...new Set([...optionIds, fixed.id])];
+        ({ optionIds, fixedIds } = applyOptionRules(rules, groups, optionIds));
       }
       const priced = await priceItem({
         menuItemId: choice.menuItemId,
@@ -383,15 +383,23 @@ export class CombosService {
         extras: selection?.extras ?? [],
         specialInstructions: selection?.specialInstructions,
       });
+      // Lựa chọn cố định đã gồm trong giá combo: trừ lại phụ thu của nó.
+      const snapshot = Array.isArray(priced.selectedOptions) ? (priced.selectedOptions as Record<string, unknown>[]) : [];
+      const fixedDelta = snapshot
+        .filter((o) => o && fixedIds.includes(o.id as string))
+        .reduce((sum, o) => sum.add(new Prisma.Decimal(String(o.priceDelta ?? 0))), new Prisma.Decimal(0));
+      const selectedOptions = fixedIds.length
+        ? snapshot.map((o) => (o && fixedIds.includes(o.id as string) ? { ...o, priceDelta: '0', fixedInCombo: true } : o))
+        : priced.selectedOptions;
       unitPrice = unitPrice.add(
-        priced.unitPrice.sub(priced.basePrice).add(choice.surcharge).mul(c.quantity),
+        priced.unitPrice.sub(priced.basePrice).sub(fixedDelta).add(choice.surcharge).mul(c.quantity),
       );
       children.push({
         menuItemId: choice.menuItemId,
         itemName: priced.itemName,
         quantity: c.quantity * dto.quantity,
         specialInstructions: selection?.specialInstructions,
-        selectedOptions: priced.selectedOptions,
+        selectedOptions: selectedOptions as Prisma.InputJsonValue,
         componentId: c.id,
         surcharge: choice.surcharge.toString(),
       });
