@@ -2,6 +2,7 @@
  * Pure v17.1 subscription arithmetic (13.1, 31.2, BR-91, BR-92). No I/O so the same rules back the
  * invoice preview, the invoice job, next-period registration and quota enforcement.
  */
+/** Defaults only: each plan now carries its own add-on settings (Platform Admin sets them). */
 export const ACCOUNT_PACK_SIZE = 5;
 export const MAX_ACCOUNT_PACKS = 4;
 export const MAX_TOTAL_BRANCHES = 10;
@@ -19,8 +20,21 @@ export interface PlanPricing {
   extraBranchAccounts: number;
   extraAccountPackPrice: number;
   extraBranchEnabled: boolean;
+  /** Per-plan add-on settings; older rows/callers without them fall back to the historic defaults. */
+  maxExtraBranches?: number;
+  extraAccountPackEnabled?: boolean;
+  accountPackSize?: number;
+  maxAccountPacks?: number;
   isActive?: boolean;
 }
+
+export const packSize = (plan: Pick<PlanPricing, 'accountPackSize'>) => plan.accountPackSize ?? ACCOUNT_PACK_SIZE;
+export const maxPacks = (plan: Pick<PlanPricing, 'maxAccountPacks'>) => plan.maxAccountPacks ?? MAX_ACCOUNT_PACKS;
+export const maxExtraBranches = (plan: Pick<PlanPricing, 'maxExtraBranches' | 'maxBranches'>) =>
+  plan.maxExtraBranches ?? Math.max(0, MAX_TOTAL_BRANCHES - plan.maxBranches);
+/** Packs are sold only when switched on with a price above 0. */
+export const sellsAccountPacks = (plan: Pick<PlanPricing, 'extraAccountPackEnabled' | 'extraAccountPackPrice'>) =>
+  (plan.extraAccountPackEnabled ?? true) && plan.extraAccountPackPrice > 0;
 
 export interface Selection {
   extraBranches: number;
@@ -38,7 +52,7 @@ export function computeLimits(plan: PlanPricing, selection: Selection) {
     accountLimit:
       plan.maxAccounts +
       selection.extraBranches * plan.extraBranchAccounts +
-      selection.accountPacks * ACCOUNT_PACK_SIZE,
+      selection.accountPacks * packSize(plan),
   };
 }
 
@@ -70,7 +84,7 @@ export function invoiceLines(plan: PlanPricing, selection: Selection) {
       ? [
           {
             kind: 'ACCOUNT_PACK',
-            description: `Thêm ${ACCOUNT_PACK_SIZE} tài khoản`,
+            description: `Thêm ${packSize(plan)} tài khoản`,
             quantity: selection.accountPacks,
             unitPrice: plan.extraAccountPackPrice,
             amount: selection.accountPacks * plan.extraAccountPackPrice,
@@ -83,7 +97,7 @@ export function invoiceLines(plan: PlanPricing, selection: Selection) {
 export type AddonViolation =
   | { error: 'INVALID_ADDON_QUANTITY'; message: string }
   | { error: 'ADDON_NOT_SOLD'; message: string }
-  | { error: 'MAX_BRANCHES_EXCEEDED'; message: string; maxTotalBranches: number }
+  | { error: 'MAX_BRANCHES_EXCEEDED'; message: string; maxTotalBranches: number; maxExtraBranches: number }
   | {
       error: 'ADDON_UPGRADE_BETTER';
       message: string;
@@ -123,27 +137,29 @@ export function addonViolation(
     extraBranches < 0 ||
     !Number.isInteger(accountPacks) ||
     accountPacks < 0 ||
-    accountPacks > MAX_ACCOUNT_PACKS
+    accountPacks > maxPacks(plan)
   ) {
     return {
       error: 'INVALID_ADDON_QUANTITY',
-      message: `Số chi nhánh mua thêm phải ≥ 0 và tối đa ${MAX_ACCOUNT_PACKS} gói tài khoản mỗi kỳ.`,
+      message: `Số chi nhánh mua thêm phải ≥ 0 và tối đa ${maxPacks(plan)} gói tài khoản mỗi kỳ.`,
     };
   }
   if ((extraBranches || accountPacks) && !isPaidPlan(plan)) {
     return { error: 'ADDON_NOT_SOLD', message: 'Gói dùng thử hoặc gói miễn phí không có mua thêm.' };
   }
-  if (accountPacks && plan.extraAccountPackPrice <= 0) {
+  if (accountPacks && !sellsAccountPacks(plan)) {
     return { error: 'ADDON_NOT_SOLD', message: `Gói ${plan.name} không bán gói tài khoản.` };
   }
   if (extraBranches && (!plan.extraBranchEnabled || plan.extraBranchPrice <= 0)) {
     return { error: 'ADDON_NOT_SOLD', message: `Gói ${plan.name} không bán thêm chi nhánh.` };
   }
-  if (plan.maxBranches + extraBranches > MAX_TOTAL_BRANCHES) {
+  if (extraBranches > maxExtraBranches(plan)) {
+    const limit = maxExtraBranches(plan);
     return {
       error: 'MAX_BRANCHES_EXCEEDED',
-      message: `Tổng số chi nhánh không vượt quá ${MAX_TOTAL_BRANCHES}.`,
-      maxTotalBranches: MAX_TOTAL_BRANCHES,
+      message: `Gói ${plan.name} cho mua thêm tối đa ${limit} chi nhánh mỗi kỳ (tổng ${plan.maxBranches + limit} chi nhánh).`,
+      maxTotalBranches: plan.maxBranches + limit,
+      maxExtraBranches: limit,
     };
   }
   if (extraBranches) {
@@ -170,7 +186,7 @@ export function addonViolation(
 /** Largest number of extra branches the plan may sell under BR-91/BR-92. */
 export function maxSellableExtraBranches(plan: PlanPricing, catalog: PlanPricing[]) {
   let allowed = 0;
-  for (let n = 1; plan.maxBranches + n <= MAX_TOTAL_BRANCHES; n++) {
+  for (let n = 1; n <= maxExtraBranches(plan); n++) {
     if (addonViolation(plan, { extraBranches: n, accountPacks: 0 }, catalog)) break;
     allowed = n;
   }
@@ -201,8 +217,8 @@ export function carryOverAddons(
     );
     extraBranches = allowed;
   }
-  let accountPacks = Math.min(from.accountPacks, MAX_ACCOUNT_PACKS);
-  if (accountPacks && (!isPaidPlan(toPlan) || toPlan.extraAccountPackPrice <= 0)) {
+  let accountPacks = Math.min(from.accountPacks, maxPacks(toPlan));
+  if (accountPacks && (!isPaidPlan(toPlan) || !sellsAccountPacks(toPlan))) {
     warnings.push(`Gói ${toPlan.name} không bán gói tài khoản; phần này được bỏ.`);
     accountPacks = 0;
   }

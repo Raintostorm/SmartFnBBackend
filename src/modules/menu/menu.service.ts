@@ -7,6 +7,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import { BranchStatus, Prisma } from '../../generated/prisma/client.js';
+import { codeFromName, uniqueCode } from '../../common/auto-code.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import type { AuthenticatedUser } from '../auth/auth.interfaces.js';
 import { auditSnapshot, writeChainAudit } from '../audit/chain-audit.js';
@@ -213,8 +214,13 @@ export class MenuService {
     return this.withUniqueConflict(
       'An option group with this code already exists in the chain',
       () => this.prisma.$transaction(async tx => {
+        // Users no longer type a code: derive it from the name, unique within the chain.
+        const code = dto.code ?? uniqueCode(
+          codeFromName(dto.name, 'GROUP'),
+          (await tx.menuOptionGroup.findMany({ where: { chainId }, select: { code: true } })).map((g) => g.code),
+        );
         const group = await tx.menuOptionGroup.create({
-          data: { ...dto, chainId, isRequired, minSelections, maxSelections }, select: optionGroupSelect,
+          data: { ...dto, code, chainId, isRequired, minSelections, maxSelections }, select: optionGroupSelect,
         });
         await writeChainAudit(tx, user, chainId, { action: 'OPTION_GROUP_CREATED', entityType: 'MenuOptionGroup', entityId: group.id, after: auditSnapshot(group, GROUP_AUDIT_KEYS) });
         return group;
@@ -285,7 +291,12 @@ export class MenuService {
     }
     return this.withUniqueConflict('An option with this code already exists in the group', () =>
       this.prisma.$transaction(async (tx) => {
-        const created = await tx.menuOption.create({ data: { ...dto, groupId }, select: optionSelect });
+        // Users no longer type a code: derive it from the name, unique within the group.
+        const code = dto.code ?? uniqueCode(
+          codeFromName(dto.name, 'OPTION'),
+          (await tx.menuOption.findMany({ where: { groupId }, select: { code: true } })).map((o) => o.code),
+        );
+        const created = await tx.menuOption.create({ data: { ...dto, code, groupId }, select: optionSelect });
         await writeChainAudit(tx, user, chainId, { action: 'MENU_OPTION_CREATED', entityType: 'MenuOption', entityId: created.id, after: auditSnapshot(created, OPTION_AUDIT_KEYS) });
         return created;
       }),
@@ -393,10 +404,18 @@ export class MenuService {
     }));
   }
 
+  private async newSku(name: string): Promise<string> {
+    const base = codeFromName(name, 'ITEM', 40);
+    const taken = await this.prisma.menuItem.findMany({ where: { sku: { startsWith: base } }, select: { sku: true } });
+    return uniqueCode(base, taken.map((item) => item.sku));
+  }
+
   async createItem(chainId: string, dto: CreateMenuItemDto, user: AuthenticatedUser) {
     await this.branchAccess.assertCanManageChain(user, chainId);
-    const { categoryId, branchIds, ...itemData } = dto;
+    const { categoryId, branchIds, sku: requestedSku, ...rest } = dto;
     await this.getCategoryOrFail(chainId, categoryId);
+    // Users no longer type a SKU: derive it from the name, unique across the platform (TRA-DAO, TRA-DAO-2, …).
+    const itemData = { ...rest, sku: requestedSku ?? (await this.newSku(rest.name)) };
 
     // Omitting branchIds means "sell it everywhere", which is the common case.
     const targetBranchIds = branchIds

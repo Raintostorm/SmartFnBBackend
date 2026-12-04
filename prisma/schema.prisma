@@ -740,6 +740,13 @@ model ServicePlan {
   extraBranchAccounts          Int      @default(8) @map("extra_branch_accounts")
   extraAccountPackPrice        Int      @default(50000) @map("extra_account_pack_price")
   extraBranchEnabled           Boolean  @default(false) @map("extra_branch_enabled")
+  /// Most extra branches a business may buy per period on this plan.
+  maxExtraBranches             Int      @default(5) @map("max_extra_branches")
+  extraAccountPackEnabled      Boolean  @default(true) @map("extra_account_pack_enabled")
+  /// Accounts added by one account pack.
+  accountPackSize              Int      @default(5) @map("account_pack_size")
+  /// Most account packs a business may buy per period on this plan.
+  maxAccountPacks              Int      @default(4) @map("max_account_packs")
   maxTables                    Int      @map("max_tables")
   brandingEnabled              Boolean  @default(false) @map("branding_enabled")
   multiBranchComparisonEnabled Boolean  @default(false) @map("multi_branch_comparison_enabled")

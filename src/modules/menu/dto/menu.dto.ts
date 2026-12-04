@@ -62,17 +62,18 @@ export class CreateMenuItemDto {
   @IsUUID()
   categoryId!: string;
 
-  @ApiProperty({ example: 'RICE-001', maxLength: 50, description: 'Unique across the platform' })
+  @ApiPropertyOptional({ example: 'RICE-001', maxLength: 50, description: 'Unique across the platform. Optional: generated from the name when omitted' })
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim().toUpperCase() : value,
   )
+  @IsOptional()
   @IsString()
   @MinLength(1)
   @MaxLength(50)
   @Matches(/^[A-Z0-9_-]+$/, {
     message: 'sku may only contain uppercase letters, numbers, underscores, and hyphens',
   })
-  sku!: string;
+  sku?: string;
 
   @ApiProperty({ example: 'Cơm gà nướng', maxLength: 150 })
   @Transform(trim)
@@ -252,17 +253,18 @@ export class ListMenuItemsQueryDto {
 }
 
 export class CreateMenuOptionGroupDto {
-  @ApiProperty({ example: 'SIZE', maxLength: 50 })
+  @ApiPropertyOptional({ example: 'SIZE', maxLength: 50, description: 'Optional: generated from the name when omitted' })
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim().toUpperCase() : value,
   )
+  @IsOptional()
   @IsString()
   @MinLength(1)
   @MaxLength(50)
   @Matches(/^[A-Z0-9_-]+$/, {
     message: 'code may only contain uppercase letters, numbers, underscores, and hyphens',
   })
-  code!: string;
+  code?: string;
 
   @ApiProperty({ example: 'Kích cỡ', maxLength: 100 })
   @Transform(trim)
@@ -315,13 +317,14 @@ export class CreateMenuOptionDto {
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim().toUpperCase() : value,
   )
+  @IsOptional()
   @IsString()
   @MinLength(1)
   @MaxLength(50)
   @Matches(/^[A-Z0-9_-]+$/, {
     message: 'code may only contain uppercase letters, numbers, underscores, and hyphens',
   })
-  code!: string;
+  code?: string;
 
   @ApiProperty({ example: 'Size L', maxLength: 100 })
   @Transform(trim)

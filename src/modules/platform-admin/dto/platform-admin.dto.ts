@@ -237,6 +237,35 @@ export class CreateServicePlanDto {
   @IsBoolean()
   extraBranchEnabled?: boolean;
 
+  @ApiPropertyOptional({ minimum: 0, maximum: 100, default: 5, description: 'Most extra branches per period' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(100)
+  maxExtraBranches?: number;
+
+  @ApiPropertyOptional({ default: true, description: 'Sell account packs on this plan' })
+  @IsOptional()
+  @IsBoolean()
+  extraAccountPackEnabled?: boolean;
+
+  @ApiPropertyOptional({ minimum: 1, maximum: 100, default: 5, description: 'Accounts added by one pack' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  accountPackSize?: number;
+
+  @ApiPropertyOptional({ minimum: 0, maximum: 100, default: 4, description: 'Most account packs per period' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(100)
+  maxAccountPacks?: number;
+
   @ApiPropertyOptional({
     example: 100,
     minimum: 1,

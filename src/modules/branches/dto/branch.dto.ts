@@ -17,17 +17,18 @@ const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 const TIME_PATTERN_SOURCE = TIME_PATTERN.source;
 
 export class CreateBranchDto {
-  @ApiProperty({ example: 'HCM-D1', maxLength: 50 })
+  @ApiPropertyOptional({ example: 'HCM-D1', maxLength: 50, description: 'Optional: generated (CN-XXXXXX) when omitted' })
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim().toUpperCase() : value,
   )
+  @IsOptional()
   @IsString()
   @MinLength(1)
   @MaxLength(50)
   @Matches(/^[A-Z0-9_-]+$/, {
     message: 'code may only contain uppercase letters, numbers, underscores, and hyphens',
   })
-  code!: string;
+  code?: string;
 
   @ApiProperty({ example: 'Smart F&B Nguyen Hue', maxLength: 150 })
   @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))

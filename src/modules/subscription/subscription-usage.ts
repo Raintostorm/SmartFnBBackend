@@ -1,5 +1,5 @@
 import { BranchStatus, EmployeeStatus, Prisma, UserStatus } from '../../generated/prisma/client.js';
-import { ACCOUNT_PACK_SIZE } from './subscription-limits.js';
+import { packSize } from './subscription-limits.js';
 
 /**
  * The ONE definition of "used" quota for the whole backend (13.1, BR-11):
@@ -130,6 +130,7 @@ export async function effectiveLimits(
           maxAccounts: true,
           maxTables: true,
           extraBranchAccounts: true,
+          accountPackSize: true,
           brandingEnabled: true,
           multiBranchComparisonEnabled: true,
         },
@@ -172,7 +173,7 @@ export async function effectiveLimits(
     accountPacks,
     branchLimit: plan.maxBranches + extraBranches,
     accountLimit:
-      plan.maxAccounts + extraBranches * plan.extraBranchAccounts + accountPacks * ACCOUNT_PACK_SIZE,
+      plan.maxAccounts + extraBranches * plan.extraBranchAccounts + accountPacks * packSize(plan),
     tableLimit: plan.maxTables,
     brandingEnabled: plan.brandingEnabled,
     multiBranchComparisonEnabled: plan.multiBranchComparisonEnabled,

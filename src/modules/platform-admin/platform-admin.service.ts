@@ -44,6 +44,10 @@ const servicePlanSelect = {
   extraBranchAccounts: true,
   extraAccountPackPrice: true,
   extraBranchEnabled: true,
+  maxExtraBranches: true,
+  extraAccountPackEnabled: true,
+  accountPackSize: true,
+  maxAccountPacks: true,
   maxTables: true,
   brandingEnabled: true,
   multiBranchComparisonEnabled: true,
@@ -64,6 +68,10 @@ const publicServicePlanSelect = {
   extraBranchAccounts: true,
   extraAccountPackPrice: true,
   extraBranchEnabled: true,
+  maxExtraBranches: true,
+  extraAccountPackEnabled: true,
+  accountPackSize: true,
+  maxAccountPacks: true,
   maxTables: true,
   brandingEnabled: true,
   multiBranchComparisonEnabled: true,
@@ -679,6 +687,7 @@ export class PlatformAdminService {
     if (dto.code === 'TRIAL') {
       throw new BadRequestException('TRIAL is reserved for automatic registration approval');
     }
+    this.assertAddonPricing(dto);
     try {
       return await this.prisma.servicePlan.create({
         data: { ...dto, maxTables: dto.maxTables ?? 1 },
@@ -689,12 +698,21 @@ export class PlatformAdminService {
     }
   }
 
+  /** An add-on that is switched on must have a price; a 0 price used to silently stop the sale. */
+  private assertAddonPricing(plan: { extraBranchEnabled?: boolean; extraBranchPrice?: number; extraAccountPackEnabled?: boolean; extraAccountPackPrice?: number }) {
+    if (plan.extraBranchEnabled && !((plan.extraBranchPrice ?? 0) > 0))
+      throw new BadRequestException('Bật bán thêm chi nhánh thì giá thêm 1 chi nhánh phải lớn hơn 0');
+    if ((plan.extraAccountPackEnabled ?? true) && !((plan.extraAccountPackPrice ?? 50000) > 0))
+      throw new BadRequestException('Bật bán gói tài khoản thì giá gói phải lớn hơn 0');
+  }
+
   async updateServicePlan(id: string, dto: UpdateServicePlanDto) {
     await this.ensurePlanExists(id);
     const existing = await this.prisma.servicePlan.findUniqueOrThrow({ where: { id } });
     if (existing.code === 'TRIAL' || dto.code === 'TRIAL') {
       throw new BadRequestException('TRIAL is managed automatically from the BASIC plan');
     }
+    this.assertAddonPricing({ ...existing, ...dto });
     try {
       return await this.prisma.servicePlan.update({
         where: { id },
