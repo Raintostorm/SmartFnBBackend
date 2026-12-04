@@ -7,8 +7,10 @@ import {
   cheapestPlanWithBranches,
   computeLimits,
   isPaidPlan,
-  MAX_ACCOUNT_PACKS,
-  MAX_TOTAL_BRANCHES,
+  maxExtraBranches,
+  maxPacks,
+  packSize,
+  sellsAccountPacks,
   type PlanPricing,
   toVnd,
 } from './subscription-limits.js';
@@ -64,6 +66,10 @@ const planSelect = {
   extraBranchAccounts: true,
   extraAccountPackPrice: true,
   extraBranchEnabled: true,
+  maxExtraBranches: true,
+  extraAccountPackEnabled: true,
+  accountPackSize: true,
+  maxAccountPacks: true,
   maxTables: true,
   brandingEnabled: true,
   multiBranchComparisonEnabled: true,
@@ -311,13 +317,13 @@ export class PlanQuotaService {
     if (!isPaidPlan(plan) || limits.planCode === 'TRIAL') return null;
     if (resource === 'accounts') {
       const accountLimit = computeLimits(plan, { extraBranches: limits.extraBranches, accountPacks: 0 }).accountLimit;
-      const packs = Math.max(limits.accountPacks, Math.ceil(Math.max(0, required - accountLimit) / 5));
-      if (packs > MAX_ACCOUNT_PACKS || plan.extraAccountPackPrice <= 0) return null;
+      const packs = Math.max(limits.accountPacks, Math.ceil(Math.max(0, required - accountLimit) / packSize(plan)));
+      if (packs > maxPacks(plan) || !sellsAccountPacks(plan)) return null;
       return { extraBranches: limits.extraBranches, accountPacks: packs, effectiveFrom: 'NEXT_PERIOD' };
     }
     if (resource !== 'branches') return null;
     const extraBranches = Math.max(0, required - plan.maxBranches);
-    if (plan.maxBranches + extraBranches > MAX_TOTAL_BRANCHES) return null;
+    if (extraBranches > maxExtraBranches(plan)) return null;
     if (addonViolation(plan, { extraBranches, accountPacks: limits.accountPacks }, catalog)) {
       const better = cheapestPlanWithBranches(plan, catalog, plan.maxBranches + extraBranches);
       return better ? { suggestedPlanId: better.id, suggestedPlanCode: better.code, effectiveFrom: 'NEXT_PERIOD' } : null;
