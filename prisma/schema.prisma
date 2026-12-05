@@ -489,6 +489,8 @@ model Branch {
   country          String       @default("Vietnam") @db.VarChar(100)
   timezone         String       @default("Asia/Ho_Chi_Minh") @db.VarChar(50)
   status           BranchStatus @default(ACTIVE)
+  /// Cover photo uploaded by the owner/manager (`/uploads/branches/...`); null until one is set.
+  imageUrl         String?      @map("image_url") @db.VarChar(500)
   /// Set when the branch was suspended at a period start because it exceeded the plan (BR-11).
   quotaSuspendedAt DateTime?    @map("quota_suspended_at") @db.Timestamptz(6)
   createdAt        DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)

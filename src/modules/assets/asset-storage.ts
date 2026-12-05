@@ -8,7 +8,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve, sep } from 'node:path';
 import { getUploadRootDirectory } from '../branding/branding-upload.js';
 
-const allowedKey = /^(menu|branding|posters)\/[a-zA-Z0-9-]+\.(jpg|png|webp)$/;
+const allowedKey = /^(menu|branding|posters|branches)\/[a-zA-Z0-9-]+\.(jpg|png|webp)$/;
 const mimeTypes: Record<string, string> = {
   jpg: 'image/jpeg',
   png: 'image/png',

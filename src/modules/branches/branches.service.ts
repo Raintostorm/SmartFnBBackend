@@ -29,6 +29,7 @@ import type {
   UpdateRestaurantChainDto,
 } from './dto/restaurant-chain.dto.js';
 import { BranchAccessService } from './branch-access.service.js';
+import { removeBranchImageFile, replaceBranchImage, type BranchImageFile } from './branch-image.js';
 import { PlanQuotaService } from '../subscription/plan-quota.service.js';
 import { assignWholeMenuToBranch } from '../menu/whole-menu.js';
 
@@ -64,6 +65,7 @@ const branchSummarySelect = {
   country: true,
   timezone: true,
   status: true,
+  imageUrl: true,
   createdAt: true,
   updatedAt: true,
   chain: {
@@ -342,6 +344,35 @@ export class BranchesService {
         select: branchSummarySelect,
       }),
     );
+  }
+
+  /** Sets (or replaces) the branch cover photo; the previous uploaded file is removed after the new one is saved. */
+  async uploadBranchImage(id: string, file: BranchImageFile | undefined, user: AuthenticatedUser) {
+    await this.branchAccess.assertCanManageBranch(user, id);
+    const branch = await this.prisma.branch.findFirst({
+      where: { id, deletedAt: null },
+      select: { imageUrl: true },
+    });
+    if (!branch) throw new NotFoundException('Branch not found');
+    return replaceBranchImage(id, file, branch.imageUrl, (imageUrl) =>
+      this.prisma.branch.update({ where: { id }, data: { imageUrl }, select: branchSummarySelect }),
+    );
+  }
+
+  async removeBranchImage(id: string, user: AuthenticatedUser) {
+    await this.branchAccess.assertCanManageBranch(user, id);
+    const branch = await this.prisma.branch.findFirst({
+      where: { id, deletedAt: null },
+      select: { imageUrl: true },
+    });
+    if (!branch) throw new NotFoundException('Branch not found');
+    const updated = await this.prisma.branch.update({
+      where: { id },
+      data: { imageUrl: null },
+      select: branchSummarySelect,
+    });
+    await removeBranchImageFile(branch.imageUrl);
+    return updated;
   }
 
   async updateBranchStatus(id: string, status: BranchStatus, user: AuthenticatedUser) {
