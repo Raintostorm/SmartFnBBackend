@@ -12,7 +12,10 @@ import {
   Post,
   Put,
   Query,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
@@ -32,6 +35,7 @@ import type { AuthenticatedUser } from '../auth/auth.interfaces.js';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import { BranchesService } from './branches.service.js';
+import { BRANCH_IMAGE_MAX_BYTES } from './branch-image.js';
 import {
   CreateBranchAreaDto,
   UpdateBranchAreaDto,
@@ -88,6 +92,39 @@ export class BranchesController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.branchesService.updateBranch(branchId, dto, user);
+  }
+
+  @Roles(AppRole.OWNER, AppRole.MANAGER)
+  @Post(':branchId/image')
+  @UseInterceptors(FileInterceptor('file', { limits: { files: 1, fileSize: BRANCH_IMAGE_MAX_BYTES } }))
+  @ApiOperation({
+    summary: 'Upload or replace the branch cover photo (OWNER or assigned MANAGER)',
+    description: 'multipart/form-data with a `file` part: JPEG, PNG or WebP, at most 5 MB.',
+  })
+  @ApiParam({ name: 'branchId', format: 'uuid' })
+  @ApiOkResponse({ description: 'Branch with its new imageUrl', type: BranchResponseDto })
+  @ApiBadRequestResponse({ description: 'Missing, oversized or non-image file' })
+  @ApiNotFoundResponse({ description: 'Branch not found' })
+  uploadImage(
+    @Param('branchId', new ParseUUIDPipe()) branchId: string,
+    @UploadedFile() file: { buffer: Buffer; mimetype: string; size: number } | undefined,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.branchesService.uploadBranchImage(branchId, file, user);
+  }
+
+  @Roles(AppRole.OWNER, AppRole.MANAGER)
+  @Delete(':branchId/image')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Remove the branch cover photo (OWNER or assigned MANAGER)' })
+  @ApiParam({ name: 'branchId', format: 'uuid' })
+  @ApiOkResponse({ description: 'Branch without image', type: BranchResponseDto })
+  @ApiNotFoundResponse({ description: 'Branch not found' })
+  removeImage(
+    @Param('branchId', new ParseUUIDPipe()) branchId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.branchesService.removeBranchImage(branchId, user);
   }
 
   @Roles(AppRole.OWNER, AppRole.MANAGER)

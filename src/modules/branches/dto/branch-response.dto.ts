@@ -159,6 +159,9 @@ export class BranchResponseDto {
   @ApiProperty({ enum: BranchStatus, enumName: 'BranchStatus' })
   status!: BranchStatus;
 
+  @ApiPropertyOptional({ example: '/uploads/branches/example.jpg', nullable: true })
+  imageUrl!: string | null;
+
   @ApiProperty({ type: ChainReferenceResponseDto })
   chain!: ChainReferenceResponseDto;
 
