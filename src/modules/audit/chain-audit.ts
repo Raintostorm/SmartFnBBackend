@@ -48,7 +48,7 @@ export function auditSnapshot<T extends object>(value: T | null | undefined, key
 }
 
 /** Combo snapshot including components/choices, prices as strings. */
-export function comboSnapshot(combo: { name: string; price: unknown; isActive: boolean; categoryId: string; components?: { type: string; name: string; quantity: number; fixedSizeCode: string | null; choices: { menuItemId: string; surcharge: unknown; isDefault: boolean }[] }[] } | null | undefined): Prisma.InputJsonValue | null {
+export function comboSnapshot(combo: { name: string; price: unknown; isActive: boolean; categoryId: string; components?: { type: string; name: string; quantity: number; fixedSizeCode: string | null; optionRules?: unknown; choices: { menuItemId: string; surcharge: unknown; isDefault: boolean }[] }[] } | null | undefined): Prisma.InputJsonValue | null {
   if (!combo) return null;
   return {
     name: combo.name,
@@ -57,6 +57,7 @@ export function comboSnapshot(combo: { name: string; price: unknown; isActive: b
     categoryId: combo.categoryId,
     components: (combo.components ?? []).map((c) => ({
       type: c.type, name: c.name, quantity: c.quantity, fixedSizeCode: c.fixedSizeCode,
+      ...(c.optionRules !== undefined ? { optionRules: c.optionRules as Prisma.InputJsonValue } : {}),
       choices: c.choices.map((x) => ({ menuItemId: x.menuItemId, surcharge: String(x.surcharge), isDefault: x.isDefault })),
     })),
   };
