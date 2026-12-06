@@ -21,6 +21,31 @@ const counterService = (prisma, branchAccess = writableBranch) =>
   new CounterOperationsService(prisma, branchAccess);
 
 describe('V9 counter operations', () => {
+  it('returns completed refunds with the order detail so the POS can open the refund slip PDF', async () => {
+    let query;
+    const service = counterService({
+      order: {
+        findFirst: async (args) => {
+          query = args;
+          return {
+            id: 'order-id',
+            status: 'CANCELLED',
+            paymentStatus: 'PAID',
+            items: [],
+            payments: [],
+            refunds: [{ id: 'refund-id', status: 'COMPLETED', amount: '55000', requestedAt: new Date(), completedAt: new Date() }],
+          };
+        },
+      },
+    });
+    const order = await service.getOrder(cashier, 'order-id');
+    assert.deepEqual(query.where, { id: 'order-id', branchId: 'branch-id', type: 'COUNTER_PICKUP' });
+    assert.equal(query.include.refunds.where.status, 'COMPLETED');
+    assert.deepEqual(Object.keys(query.include.refunds.select).sort(), ['amount', 'completedAt', 'id', 'requestedAt', 'status']);
+    assert.ok(query.include.items && query.include.payments, 'keeps the usual order include');
+    assert.equal(order.refunds[0].id, 'refund-id');
+  });
+
   it('returns separate chain, branch, and effective menu availability', async () => {
     const service = counterService({
       $transaction: async (queries) => Promise.all(queries),

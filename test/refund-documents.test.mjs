@@ -193,12 +193,13 @@ describe('Refund slip PDF (BR-86, 28.6)', () => {
     await assert.rejects(w.service.get(cashier, 'other-order', 'r1'), (error) => error.getStatus() === 404);
   });
 
-  it('logs reprints with a reason and records printer results without changing the refund', async () => {
+  it('logs reprints without requiring a reason and records printer results without changing the refund', async () => {
     const w = world();
     w.addRefund('r1', [w.items.tea], 70000, new Date('2026-11-10T03:00:00Z'));
-    await assert.rejects(w.service.recordPrint(cashier, 'order-1', 'r1', { reason: 'ab' }), (error) => error.getStatus() === 400);
-    const { printLog, reprintCount } = await w.service.recordPrint(cashier, 'order-1', 'r1', { reason: 'Khách xin lại phiếu' });
+    const { printLog, reprintCount } = await w.service.recordPrint(cashier, 'order-1', 'r1', { isReprint: true });
     assert.equal(reprintCount, 1);
+    assert.equal(printLog.isReprint, true);
+    assert.equal(printLog.reason, null);
     assert.equal(printLog.printedByUserId, cashier.id);
     const failed = await w.service.reportPrintResult(cashier, printLog.id, { status: 'FAILED', errorMessage: 'Hết giấy' });
     assert.equal(failed.status, 'FAILED');
