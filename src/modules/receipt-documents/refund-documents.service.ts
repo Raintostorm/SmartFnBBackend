@@ -9,6 +9,8 @@ import { BranchAccessService } from '../branches/branch-access.service.js';
 import { ReceiptRasterService } from './receipt-raster.service.js';
 import { ReceiptStorageService } from './receipt-storage.service.js';
 import { RefundPdfService, type RefundPdfSnapshot } from './refund-pdf.service.js';
+import { loadReceiptLogo } from './receipt-logo.js';
+import type { ReceiptLocale } from './receipt-labels.js';
 
 /** A generator that has not finished in this time is considered dead; another call may take over. */
 const STALE_GENERATION_MS = 2 * 60_000;
@@ -55,15 +57,18 @@ export class RefundDocumentsService {
     return outcome ? { id: outcome.id, status: outcome.status } : { id: null, status: ReceiptDocumentStatus.FAILED };
   }
 
-  /** Idempotent: a READY document is returned as is; concurrent callers never render twice. */
-  async ensureReady(refundId: string): Promise<DocumentRow | null> {
+  /**
+   * Idempotent: a READY document is returned as is; concurrent callers never render twice. One immutable PDF per
+   * refund and language ("vi" | "en"), all from the same frozen refund; another language is rendered on first use.
+   */
+  async ensureReady(refundId: string, locale: ReceiptLocale = 'vi'): Promise<DocumentRow | null> {
     if (!this.enabled()) return null;
     const refund = await this.prisma.refund.findUnique({
       where: { id: refundId },
       select: { id: true, orderId: true, order: { select: { branchId: true } } },
     });
     if (!refund) throw new NotFoundException('Refund not found');
-    const document = await this.upsert(refund.id, refund.orderId, refund.order.branchId);
+    const document = await this.upsert(refund.id, refund.orderId, refund.order.branchId, locale);
     if (document.status === ReceiptDocumentStatus.READY) return document;
     const now = new Date();
     const claimed = await this.prisma.refundDocument.updateMany({
@@ -77,16 +82,17 @@ export class RefundDocumentsService {
     if (!claimed.count) return this.prisma.refundDocument.findUniqueOrThrow({ where: { id: document.id } });
     try {
       const snapshot = await this.snapshot(refund.id);
-      const data = await this.pdf.render(snapshot.slip);
+      const data = await this.pdf.render(snapshot.slip, locale);
       const checksum = createHash('sha256').update(data).digest('hex');
-      const storageKey = `${snapshot.chainId}/${snapshot.branchId}/${refund.orderId}/refunds/${refund.id}-${checksum.slice(0, 12)}.pdf`;
+      const suffix = locale === 'vi' ? '' : `-${locale}`;
+      const storageKey = `${snapshot.chainId}/${snapshot.branchId}/${refund.orderId}/refunds/${refund.id}${suffix}-${checksum.slice(0, 12)}.pdf`;
       await this.storage.put(storageKey, data);
       return await this.prisma.refundDocument.update({
         where: { id: document.id },
         data: {
           status: ReceiptDocumentStatus.READY,
           storageKey,
-          fileName: `refund-${this.safe(snapshot.slip.orderCode)}-${refund.id.slice(0, 8)}.pdf`,
+          fileName: `refund-${this.safe(snapshot.slip.orderCode)}-${refund.id.slice(0, 8)}${suffix}.pdf`,
           mimeType: 'application/pdf',
           fileSize: data.length,
           checksum,
@@ -108,18 +114,20 @@ export class RefundDocumentsService {
     }
   }
 
-  async get(user: AuthenticatedUser, orderId: string, refundId: string) {
+  async get(user: AuthenticatedUser, orderId: string, refundId: string, locale: ReceiptLocale = 'vi') {
     const refund = await this.scopedRefund(user, orderId, refundId);
     if (!this.enabled()) return { status: 'DISABLED', refundId: refund.id, orderId };
-    // Refunds made before this feature existed get their PDF on first view.
-    const document = (await this.prisma.refundDocument.findUnique({ where: { refundId } })) ?? (await this.ensureReady(refundId));
+    // Refunds made before this feature existed (or never shown in this language) get their PDF on first view.
+    const document =
+      (await this.prisma.refundDocument.findUnique({ where: this.key(refundId, locale) })) ??
+      (await this.ensureReady(refundId, locale));
     if (!document) return { status: 'DISABLED', refundId, orderId };
     return this.view(document, orderId);
   }
 
-  async retry(user: AuthenticatedUser, orderId: string, refundId: string) {
+  async retry(user: AuthenticatedUser, orderId: string, refundId: string, locale: ReceiptLocale = 'vi') {
     await this.scopedRefund(user, orderId, refundId);
-    const document = await this.prisma.refundDocument.findUnique({ where: { refundId } });
+    const document = await this.prisma.refundDocument.findUnique({ where: this.key(refundId, locale) });
     if (document && document.status !== ReceiptDocumentStatus.READY) {
       // Only a failed or abandoned generation is reset; a live one keeps its claim.
       await this.prisma.refundDocument.updateMany({
@@ -134,21 +142,21 @@ export class RefundDocumentsService {
         data: { status: ReceiptDocumentStatus.PENDING, generationStartedAt: null, errorMessage: null },
       });
     }
-    if (document?.status !== ReceiptDocumentStatus.READY) await this.ensureReady(refundId);
-    return this.get(user, orderId, refundId);
+    if (document?.status !== ReceiptDocumentStatus.READY) await this.ensureReady(refundId, locale);
+    return this.get(user, orderId, refundId, locale);
   }
 
-  async download(user: AuthenticatedUser, orderId: string, refundId: string) {
+  async download(user: AuthenticatedUser, orderId: string, refundId: string, locale: ReceiptLocale = 'vi') {
     await this.scopedRefund(user, orderId, refundId);
-    const document = await this.ready(refundId);
+    const document = await this.ready(refundId, locale);
     return { data: await this.storage.read(document.storageKey!), fileName: document.fileName ?? `refund-${refundId}.pdf` };
   }
 
   /** PNG rendered from the stored PDF bytes (same pipeline as the bill), for the thermal printer. */
-  async printImage(user: AuthenticatedUser, orderId: string, refundId: string) {
+  async printImage(user: AuthenticatedUser, orderId: string, refundId: string, locale: ReceiptLocale = 'vi') {
     await this.scopedRefund(user, orderId, refundId);
-    let document = await this.prisma.refundDocument.findUnique({ where: { refundId } });
-    if (document?.status !== ReceiptDocumentStatus.READY) document = await this.ensureReady(refundId);
+    let document = await this.prisma.refundDocument.findUnique({ where: this.key(refundId, locale) });
+    if (document?.status !== ReceiptDocumentStatus.READY) document = await this.ensureReady(refundId, locale);
     if (!document || document.status !== ReceiptDocumentStatus.READY || !document.storageKey) {
       throw new NotFoundException('Refund PDF is not ready');
     }
@@ -219,20 +227,28 @@ export class RefundDocumentsService {
     return refund;
   }
 
-  private async ready(refundId: string) {
-    const document = await this.prisma.refundDocument.findUnique({ where: { refundId } });
+  private key(refundId: string, locale: ReceiptLocale) {
+    return { refundId_locale: { refundId, locale } };
+  }
+
+  private async ready(refundId: string, locale: ReceiptLocale) {
+    const document = await this.prisma.refundDocument.findUnique({ where: this.key(refundId, locale) });
     if (!document || document.status !== ReceiptDocumentStatus.READY || !document.storageKey) {
       throw new NotFoundException('Refund PDF is not ready');
     }
     return document;
   }
 
-  private async upsert(refundId: string, orderId: string, branchId: string) {
+  private async upsert(refundId: string, orderId: string, branchId: string, locale: ReceiptLocale) {
     try {
-      return await this.prisma.refundDocument.upsert({ where: { refundId }, create: { refundId, orderId, branchId }, update: {} });
+      return await this.prisma.refundDocument.upsert({
+        where: this.key(refundId, locale),
+        create: { refundId, orderId, branchId, locale },
+        update: {},
+      });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        return this.prisma.refundDocument.findUniqueOrThrow({ where: { refundId } });
+        return this.prisma.refundDocument.findUniqueOrThrow({ where: this.key(refundId, locale) });
       }
       throw error;
     }
@@ -241,22 +257,24 @@ export class RefundDocumentsService {
   /** Never exposes the storage key; a signed S3/R2 link lives 10 minutes. */
   private async view(document: DocumentRow, orderId: string) {
     const base = `/api/v1/cashier/orders/${orderId}/refunds/${document.refundId}/document`;
+    const query = document.locale && document.locale !== 'vi' ? `?locale=${document.locale}` : '';
     const link =
       document.status === ReceiptDocumentStatus.READY && document.storageKey
-        ? await this.storage.access(document.storageKey, orderId, `${base}/download`)
+        ? await this.storage.access(document.storageKey, orderId, `${base}/download${query}`)
         : { downloadUrl: null, expiresAt: null };
     return {
       id: document.id,
       refundId: document.refundId,
       orderId,
       status: document.status,
+      locale: document.locale,
       fileName: document.fileName,
       fileSize: document.fileSize,
       checksum: document.checksum,
       generatedAt: document.generatedAt,
       attempts: document.attempts,
       errorMessage: document.errorMessage,
-      printImageUrl: document.status === ReceiptDocumentStatus.READY ? `${base}/print-image` : null,
+      printImageUrl: document.status === ReceiptDocumentStatus.READY ? `${base}/print-image${query}` : null,
       ...link,
     };
   }
@@ -305,6 +323,8 @@ export class RefundDocumentsService {
         address: [order.branch.addressLine1, order.branch.addressLine2, order.branch.ward, order.branch.district, order.branch.city].filter(Boolean).join(', '),
         phone: order.branch.phone,
       },
+      // cùng nguồn logo với bill: logo nhận diện, chưa có thì logo của chuỗi
+      logo: await loadReceiptLogo(branding?.logoUrl ?? order.branch.chain.logoUrl),
       paidWith: refund.payment.provider === PaymentProvider.PAYOS || refund.payment.method !== PaymentMethod.CASH ? 'QR' : 'CASH',
       scope: refunded.gte(collected) ? 'FULL' : 'PARTIAL',
       lines: refund.items.map((item) => ({
@@ -314,7 +334,17 @@ export class RefundDocumentsService {
         refundAmount: item.refundAmount,
         lineType: item.orderItem.lineType,
         selectedOptions: item.orderItem.selectedOptions,
-        children: item.orderItem.children.map((child) => ({ itemName: child.itemName, quantity: child.quantity })),
+        specialInstructions: item.orderItem.specialInstructions,
+        // món con lưu tổng số phần của cả dòng combo → quy về số phần trong MỘT combo, như bill
+        children: item.orderItem.children.map((child) => ({
+          itemName: child.itemName,
+          quantity:
+            item.orderItem.quantity > 0 && child.quantity % item.orderItem.quantity === 0
+              ? child.quantity / item.orderItem.quantity
+              : child.quantity,
+          selectedOptions: child.selectedOptions,
+          specialInstructions: child.specialInstructions,
+        })),
       })),
       refundAmount: refund.amount,
       totalCollected: collected,
