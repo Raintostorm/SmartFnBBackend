@@ -21,6 +21,7 @@ import {
   PrintDocumentType,
   PrintJobStatus,
   Prisma,
+  RefundStatus,
 } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import type { AuthenticatedUser } from '../auth/auth.interfaces.js';
@@ -43,6 +44,19 @@ const counterOrderInclude = {
     orderBy: { createdAt: 'asc' as const },
   },
   payments: { orderBy: { createdAt: 'desc' as const } },
+} satisfies Prisma.OrderInclude;
+
+/**
+ * Chi tiết một đơn: thêm các lượt hoàn đã hoàn tất (cũ trước mới sau) để POS lấy id mở / in lại PDF phiếu hoàn.
+ * Chỉ thêm ở chi tiết, không thêm vào lịch sử đơn để danh sách không nặng thêm.
+ */
+const counterOrderDetailInclude = {
+  ...counterOrderInclude,
+  refunds: {
+    where: { status: RefundStatus.COMPLETED },
+    select: { id: true, status: true, amount: true, requestedAt: true, completedAt: true },
+    orderBy: { requestedAt: 'asc' as const },
+  },
 } satisfies Prisma.OrderInclude;
 
 @Injectable()
@@ -341,7 +355,7 @@ export class CounterOperationsService {
     const actor = this.employee(user);
     let order = await this.prisma.order.findFirst({
       where: { id: orderId, branchId: actor.branchId, type: OrderType.COUNTER_PICKUP },
-      include: counterOrderInclude,
+      include: counterOrderDetailInclude,
     });
     if (!order) throw new NotFoundException('Counter order was not found in your branch');
     const expiredPayos = order.payments.some(
@@ -359,7 +373,7 @@ export class CounterOperationsService {
       await this.cancelUnpaid(user, orderId, 'Mã QR PayOS đã hết hạn');
       order = await this.prisma.order.findFirstOrThrow({
         where: { id: orderId, branchId: actor.branchId, type: OrderType.COUNTER_PICKUP },
-        include: counterOrderInclude,
+        include: counterOrderDetailInclude,
       });
     }
     return order;

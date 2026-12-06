@@ -1,6 +1,6 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiProduces, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
-import { IsBoolean, IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsBoolean, IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
 import type { Response } from 'express';
 import { AppRole } from '../auth/app-role.enum.js';
 import { SWAGGER_ACCESS_TOKEN } from '../auth/auth.constants.js';
@@ -10,8 +10,9 @@ import { Roles } from '../auth/decorators/roles.decorator.js';
 import { RefundDocumentsService } from './refund-documents.service.js';
 
 export class RefundSlipPrintDto {
-  @ApiPropertyOptional({ minLength: 3, maxLength: 500, description: 'Required for a reprint (BR-53)' })
-  @IsOptional() @IsString() @MinLength(3) @MaxLength(500)
+  /** Không bắt buộc: thu ngân in lại phiếu hoàn ngay từ modal xem PDF, không cần nhập lý do (giống in lại hoá đơn). */
+  @ApiPropertyOptional({ maxLength: 500 })
+  @IsOptional() @IsString() @MaxLength(500)
   reason?: string;
 
   @ApiPropertyOptional({ default: true, description: 'false only for the first print right after the refund' })
@@ -77,7 +78,7 @@ export class RefundDocumentsController {
   }
 
   @Post('prints')
-  @ApiOperation({ summary: 'Record a print / reprint of the refund slip (reason ≥ 3 characters for reprints, BR-53)' })
+  @ApiOperation({ summary: 'Record a print / reprint of the refund slip (BR-53); the reason is optional' })
   recordPrint(
     @CurrentUser() user: AuthenticatedUser,
     @Param('orderId', new ParseUUIDPipe()) orderId: string,

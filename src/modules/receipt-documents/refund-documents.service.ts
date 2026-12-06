@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash } from 'node:crypto';
 import { PaymentMethod, PaymentProvider, PrintJobStatus, Prisma, ReceiptDocumentStatus } from '../../generated/prisma/client.js';
@@ -157,12 +157,11 @@ export class RefundDocumentsService {
 
   // ------------------------------------------------------------- print / reprint log (BR-53)
 
-  /** Records one print of the refund slip; reprints need a reason (≥ 3 characters). */
+  /** Records one print of the refund slip; the reason is optional, like a receipt reprint. */
   async recordPrint(user: AuthenticatedUser, orderId: string, refundId: string, dto: { reason?: string; isReprint?: boolean }) {
     const refund = await this.scopedRefund(user, orderId, refundId);
     const isReprint = dto.isReprint ?? true;
     const reason = dto.reason?.trim() ?? '';
-    if (isReprint && reason.length < 3) throw new BadRequestException('A reprint reason of at least 3 characters is required');
     const log = await this.prisma.refundPrintLog.create({
       data: {
         refundId,
