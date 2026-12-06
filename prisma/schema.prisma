@@ -1642,7 +1642,7 @@ model Refund {
   order             Order             @relation(fields: [orderId], references: [id], onDelete: Restrict)
   payment           Payment           @relation(fields: [paymentId], references: [id], onDelete: Restrict)
   items             RefundItem[]
-  document          RefundDocument?
+  documents         RefundDocument[]
   printLogs         RefundPrintLog[]
   cashLedgerEntries CashLedgerEntry[]
 
@@ -1866,6 +1866,8 @@ model ReceiptDocument {
   orderId      String                @map("order_id") @db.Uuid
   branchId     String                @map("branch_id") @db.Uuid
   version      Int                   @default(1)
+  /// Ngôn ngữ chữ in trên bill: "vi" | "en". Mỗi ngôn ngữ một PDF bất biến riêng, cùng dữ liệu đơn.
+  locale       String                @default("vi") @db.VarChar(5)
   status       ReceiptDocumentStatus @default(PENDING)
   storageKey   String?               @map("storage_key") @db.VarChar(1000)
   fileName     String?               @map("file_name") @db.VarChar(255)
@@ -1880,16 +1882,18 @@ model ReceiptDocument {
   order  Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
   branch Branch @relation(fields: [branchId], references: [id], onDelete: Restrict)
 
-  @@unique([orderId, version])
+  @@unique([orderId, version, locale])
   @@index([branchId, createdAt])
   @@index([status, updatedAt])
   @@map("receipt_documents")
 }
 
-/// Immutable refund slip PDF (BR-86): exactly one per refund; bytes live in object storage.
+/// Immutable refund slip PDF (BR-86): exactly one per refund and language; bytes live in object storage.
 model RefundDocument {
   id                  String                @id @default(uuid()) @db.Uuid
-  refundId            String                @unique @map("refund_id") @db.Uuid
+  refundId            String                @map("refund_id") @db.Uuid
+  /// Ngôn ngữ chữ in trên phiếu: "vi" | "en".
+  locale              String                @default("vi") @db.VarChar(5)
   orderId             String                @map("order_id") @db.Uuid
   branchId            String                @map("branch_id") @db.Uuid
   status              ReceiptDocumentStatus @default(PENDING)
@@ -1909,6 +1913,7 @@ model RefundDocument {
   order  Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
   branch Branch @relation(fields: [branchId], references: [id], onDelete: Restrict)
 
+  @@unique([refundId, locale])
   @@index([orderId])
   @@index([branchId, createdAt])
   @@index([status, updatedAt])

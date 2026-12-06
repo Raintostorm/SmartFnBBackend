@@ -34,6 +34,13 @@ describe('Cashier archived receipt PDF', () => {
     assert.ok(result.length > 5_000);
   });
 
+  it('renders the same receipt with English labels when asked, as a different PDF', async () => {
+    const service = new ReceiptPdfService();
+    const [vi, en] = await Promise.all([service.render(sampleReceipt()), service.render({ ...sampleReceipt(), locale: 'en' })]);
+    assert.equal(en.subarray(0, 4).toString(), '%PDF');
+    assert.notDeepEqual(en, vi);
+  });
+
   it('renders a receipt without table number or any custom footer', async () => {
     const result = await new ReceiptPdfService().render({
       ...sampleReceipt(),

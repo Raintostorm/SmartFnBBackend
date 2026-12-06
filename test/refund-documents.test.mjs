@@ -5,6 +5,7 @@ import { ForbiddenException } from '@nestjs/common';
 import { Prisma } from '../dist/generated/prisma/client.js';
 import { RefundDocumentsService } from '../dist/modules/receipt-documents/refund-documents.service.js';
 import { RefundPdfService, refundReasonText } from '../dist/modules/receipt-documents/refund-pdf.service.js';
+import { branchLabel, parseReceiptLocale } from '../dist/modules/receipt-documents/receipt-labels.js';
 import { ReceiptRasterService } from '../dist/modules/receipt-documents/receipt-raster.service.js';
 
 const D = (value) => new Prisma.Decimal(value);
@@ -41,7 +42,14 @@ function world() {
       payment: { method: 'BANK_TRANSFER', provider: 'PAYOS', amount: D(125000), receivedAmount: D(125000) },
     });
   };
-  const doc = (where) => documents.find((row) => (where.refundId ? row.refundId === where.refundId : row.id === where.id)) ?? null;
+  const doc = (where) =>
+    documents.find((row) =>
+      where.refundId_locale
+        ? row.refundId === where.refundId_locale.refundId && row.locale === where.refundId_locale.locale
+        : where.refundId
+          ? row.refundId === where.refundId
+          : row.id === where.id,
+    ) ?? null;
   const prisma = {
     refund: {
       findUnique: async ({ where, select }) => {
@@ -109,7 +117,7 @@ function world() {
   };
   const pdf = new RefundPdfService();
   let renders = 0;
-  const countingPdf = { render: async (slip) => { renders++; return pdf.render(slip); } };
+  const countingPdf = { render: async (slip, locale) => { renders++; return pdf.render(slip, locale); } };
   const service = new RefundDocumentsService(prisma, access, countingPdf, new ReceiptRasterService(), storage, { get: (_k, fallback) => fallback });
   return { service, items, menu, refunds, documents, printLogs, files, storage, addRefund, renders: () => renders };
 }
@@ -179,6 +187,40 @@ describe('Refund slip PDF (BR-86, 28.6)', () => {
     assert.equal(retried.storageKey, undefined, 'storage key never leaves the backend');
     assert.match(retried.downloadUrl, /\/refunds\/r1\/document\/download$/);
     assert.match(retried.printImageUrl, /\/document\/print-image$/);
+  });
+
+  it('keeps one immutable PDF per language: English is rendered on first use, the Vietnamese one is untouched', async () => {
+    const w = world();
+    w.addRefund('r1', [w.items.tea], 70000, new Date('2026-11-10T03:00:00Z'));
+    const vi = await w.service.ensureReady('r1');
+    const viChecksum = vi.checksum;
+    const en = await w.service.get(cashier, 'order-1', 'r1', 'en');
+    assert.equal(en.status, 'READY');
+    assert.equal(en.locale, 'en');
+    assert.equal(w.documents.length, 2);
+    assert.notEqual(en.checksum, viChecksum, 'different labels, different bytes');
+    assert.equal(w.documents.find((row) => row.locale === 'vi').checksum, viChecksum);
+    assert.match(en.downloadUrl, /\/download\?locale=en$/);
+    assert.match(en.printImageUrl, /\/print-image\?locale=en$/);
+    await w.service.get(cashier, 'order-1', 'r1', 'en');
+    assert.equal(w.renders(), 2, 'the English PDF is not rendered twice');
+    const image = await w.service.printImage(cashier, 'order-1', 'r1', 'en');
+    assert.equal([...image.data.subarray(1, 4)].map((c) => String.fromCharCode(c)).join(''), 'PNG');
+    assert.equal(refundReasonText('WRONG_ITEM: pha nhầm', 'en'), 'Wrong item – pha nhầm');
+  });
+
+  it('parses the locale query and labels the branch for each language', () => {
+    assert.equal(parseReceiptLocale('en'), 'en');
+    assert.equal(parseReceiptLocale('en-US'), 'en');
+    assert.equal(parseReceiptLocale('vi'), 'vi');
+    assert.equal(parseReceiptLocale(undefined), 'vi');
+    assert.equal(parseReceiptLocale('fr'), 'vi');
+    assert.equal(branchLabel('Smart F&B Nguyễn Huệ'), 'Chi nhánh Smart F&B Nguyễn Huệ');
+    assert.equal(branchLabel('Chi nhánh Quận 1'), 'Chi nhánh Quận 1');
+    assert.equal(branchLabel('Smart F&B Nguyễn Huệ', 'en'), 'Smart F&B Nguyễn Huệ Branch');
+    assert.equal(branchLabel('Chi nhánh Quận 1', 'en'), 'Quận 1 Branch');
+    assert.equal(branchLabel('District 1 Branch', 'en'), 'District 1 Branch');
+    assert.equal(branchLabel('', 'en'), '');
   });
 
   it('serves the PNG and the PDF from the stored file within the caller scope only', async () => {

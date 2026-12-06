@@ -16,6 +16,7 @@ import { PrismaService } from '../../database/prisma.service.js';
 import type { AuthenticatedUser } from '../auth/auth.interfaces.js';
 import { BranchAccessService } from '../branches/branch-access.service.js';
 import { receiptFooter } from '../branch-manager/receipt-settings.js';
+import type { ReceiptLocale } from './receipt-labels.js';
 import { loadReceiptLogo } from './receipt-logo.js';
 import { ReceiptPdfService, type ReceiptPdfSnapshot } from './receipt-pdf.service.js';
 import { ReceiptRasterService } from './receipt-raster.service.js';
@@ -32,20 +33,25 @@ export class ReceiptDocumentsService {
     private readonly config: ConfigService,
   ) {}
 
-  async ensureReady(orderId: string) {
+  /**
+   * Mỗi ngôn ngữ ("vi" | "en") một PDF bất biến riêng, dựng từ cùng dữ liệu đơn đã thanh toán nên số tiền, món giống
+   * hệt nhau; chỉ chữ cố định khác. Bản của một ngôn ngữ được tạo lần đầu khi có người xem / in bằng ngôn ngữ đó.
+   */
+  async ensureReady(orderId: string, locale: ReceiptLocale = 'vi') {
     if (!this.config.get<boolean>('RECEIPT_PDF_ENABLED', true)) return null;
     const snapshot = await this.snapshot(orderId);
     const existing = await this.prisma.receiptDocument.upsert({
-      where: { orderId_version: { orderId, version: 1 } },
-      create: { orderId, branchId: snapshot.branchId, version: 1 },
+      where: this.key(orderId, locale),
+      create: { orderId, branchId: snapshot.branchId, version: 1, locale },
       update: {},
     });
     if (existing.status === ReceiptDocumentStatus.READY) return existing;
     try {
-      const data = await this.pdf.render(snapshot.receipt);
+      const data = await this.pdf.render({ ...snapshot.receipt, locale });
       const checksum = createHash('sha256').update(data).digest('hex');
-      const fileName = `receipt-${this.safe(snapshot.receipt.orderCode)}.pdf`;
-      const storageKey = `${snapshot.chainId}/${snapshot.branchId}/${orderId}/v1-${checksum.slice(0, 12)}.pdf`;
+      const suffix = locale === 'vi' ? '' : `-${locale}`;
+      const fileName = `receipt-${this.safe(snapshot.receipt.orderCode)}${suffix}.pdf`;
+      const storageKey = `${snapshot.chainId}/${snapshot.branchId}/${orderId}/v1${suffix}-${checksum.slice(0, 12)}.pdf`;
       await this.storage.put(storageKey, data);
       return await this.prisma.receiptDocument.update({
         where: { id: existing.id },
@@ -74,25 +80,29 @@ export class ReceiptDocumentsService {
     }
   }
 
-  async get(user: AuthenticatedUser, orderId: string) {
+  async get(user: AuthenticatedUser, orderId: string, locale: ReceiptLocale = 'vi') {
     const order = await this.scopedOrder(user, orderId);
     if (!this.config.get<boolean>('RECEIPT_PDF_ENABLED', true)) {
       return { status: 'DISABLED', orderId: order.id };
     }
     const document =
-      (await this.prisma.receiptDocument.findUnique({
-        where: { orderId_version: { orderId, version: 1 } },
-      })) ?? (await this.ensureReady(orderId));
+      (await this.prisma.receiptDocument.findUnique({ where: this.key(orderId, locale) })) ??
+      (await this.ensureReady(orderId, locale));
     if (!document) return { status: 'DISABLED', orderId };
     const access =
       document.status === ReceiptDocumentStatus.READY && document.storageKey
-        ? await this.storage.access(document.storageKey, orderId)
+        ? await this.storage.access(
+            document.storageKey,
+            orderId,
+            `/api/v1/cashier/orders/${orderId}/receipt-document/download${locale === 'vi' ? '' : `?locale=${locale}`}`,
+          )
         : { downloadUrl: null, expiresAt: null };
     return {
       id: document.id,
       orderId: order.id,
       status: document.status,
       version: document.version,
+      locale: document.locale,
       fileName: document.fileName,
       fileSize: document.fileSize,
       checksum: document.checksum,
@@ -102,27 +112,23 @@ export class ReceiptDocumentsService {
     };
   }
 
-  async retry(user: AuthenticatedUser, orderId: string) {
+  async retry(user: AuthenticatedUser, orderId: string, locale: ReceiptLocale = 'vi') {
     await this.scopedOrder(user, orderId);
-    const document = await this.prisma.receiptDocument.findUnique({
-      where: { orderId_version: { orderId, version: 1 } },
-    });
-    if (document?.status === ReceiptDocumentStatus.READY) return this.get(user, orderId);
+    const document = await this.prisma.receiptDocument.findUnique({ where: this.key(orderId, locale) });
+    if (document?.status === ReceiptDocumentStatus.READY) return this.get(user, orderId, locale);
     if (document) {
       await this.prisma.receiptDocument.update({
         where: { id: document.id },
         data: { status: ReceiptDocumentStatus.PENDING, errorMessage: null },
       });
     }
-    await this.ensureReady(orderId);
-    return this.get(user, orderId);
+    await this.ensureReady(orderId, locale);
+    return this.get(user, orderId, locale);
   }
 
-  async download(user: AuthenticatedUser, orderId: string) {
+  async download(user: AuthenticatedUser, orderId: string, locale: ReceiptLocale = 'vi') {
     await this.scopedOrder(user, orderId);
-    const document = await this.prisma.receiptDocument.findUnique({
-      where: { orderId_version: { orderId, version: 1 } },
-    });
+    const document = await this.prisma.receiptDocument.findUnique({ where: this.key(orderId, locale) });
     if (!document || document.status !== ReceiptDocumentStatus.READY || !document.storageKey) {
       throw new NotFoundException('Receipt PDF is not ready');
     }
@@ -137,13 +143,11 @@ export class ReceiptDocumentsService {
    * đúng nội dung bản lưu. Chưa có PDF thì sinh luôn (idempotent như `get`); không có/không sinh được → 404 để
    * Mobile quay về in bằng bill dựng cục bộ.
    */
-  async printImage(user: AuthenticatedUser, orderId: string) {
+  async printImage(user: AuthenticatedUser, orderId: string, locale: ReceiptLocale = 'vi') {
     await this.scopedOrder(user, orderId);
-    let document = await this.prisma.receiptDocument.findUnique({
-      where: { orderId_version: { orderId, version: 1 } },
-    });
+    let document = await this.prisma.receiptDocument.findUnique({ where: this.key(orderId, locale) });
     if (document?.status !== ReceiptDocumentStatus.READY) {
-      document = await this.ensureReady(orderId);
+      document = await this.ensureReady(orderId, locale);
     }
     if (!document || document.status !== ReceiptDocumentStatus.READY || !document.storageKey) {
       throw new NotFoundException('Receipt PDF is not ready');
@@ -222,6 +226,10 @@ export class ReceiptDocumentsService {
       logo: await loadReceiptLogo(branding?.logoUrl ?? order.branch.chain.logoUrl),
     };
     return { branchId: order.branchId, chainId: order.branch.chainId, receipt };
+  }
+
+  private key(orderId: string, locale: ReceiptLocale) {
+    return { orderId_version_locale: { orderId, version: 1, locale } };
   }
 
   private safe(value: string) {
