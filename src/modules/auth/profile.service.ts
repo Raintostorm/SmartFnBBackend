@@ -21,7 +21,7 @@ export class ProfileService {
       select: {
         id: true, email: true, phone: true, role: { select: { code: true } },
         owner: { select: { firstName: true, lastName: true, dateOfBirth: true } },
-        employee: { select: { firstName: true, lastName: true, dateOfBirth: true, jobTitle: true, branch: { select: { name: true } } } },
+        employee: { select: { firstName: true, lastName: true, dateOfBirth: true, jobTitle: true, branch: { select: { name: true, imageUrl: true } } } },
       },
     });
     if (!user) throw new NotFoundException('Account not found');
@@ -39,6 +39,8 @@ export class ProfileService {
       fullName: profile ? `${profile.firstName} ${profile.lastName}`.trim() : null,
       dateOfBirth: profile?.dateOfBirth ? profile.dateOfBirth.toISOString().slice(0, 10) : null,
       branchName: user.employee?.branch.name ?? null,
+      /** Cover photo of the branch (`/uploads/branches/...`), shown behind the profile card in the staff apps. */
+      branchImageUrl: user.employee?.branch.imageUrl ?? null,
       jobTitle: user.employee?.jobTitle ?? null,
       editableFields: kind === 'NONE' ? ['phone'] : ['firstName', 'lastName', 'phone', 'dateOfBirth'],
     };
