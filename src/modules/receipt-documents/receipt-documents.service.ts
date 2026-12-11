@@ -182,6 +182,8 @@ export class ReceiptDocumentsService {
           where: { status: PaymentStatus.SUCCESS },
           orderBy: { paidAt: 'desc' },
           take: 1,
+          // quầy thu ngân nhận tiền, in trên bill
+          include: { station: { select: { name: true } } },
         },
         branch: { include: { chain: { include: { branding: true } }, receiptSetting: true } },
         createdByCashier: { select: { firstName: true, lastName: true } },
@@ -215,6 +217,7 @@ export class ReceiptDocumentsService {
           .join(', '),
         phone: order.branch.phone,
       },
+      station: order.payments[0]?.station?.name ?? null,
       cashier: order.createdByCashier
         ? `${order.createdByCashier.firstName} ${order.createdByCashier.lastName}`.trim()
         : null,

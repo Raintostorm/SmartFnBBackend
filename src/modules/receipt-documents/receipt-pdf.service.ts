@@ -23,6 +23,8 @@ export interface ReceiptPdfSnapshot {
   paidAt: Date;
   currency: string;
   seller: { name: string; branchName: string; address: string; phone: string | null };
+  /** Tên quầy thu ngân (POS station) nhận tiền của đơn, lấy từ giao dịch thanh toán thành công; không có thì không in. */
+  station?: string | null;
   cashier: string | null;
   items: Array<{
     itemName: string;
@@ -165,6 +167,7 @@ export class ReceiptPdfService {
       }
       doc.font('Noto').fontSize(8).text(`${t.orderCode}: ${receipt.orderCode}`);
       doc.text(`${t.time}: ${receiptTime(receipt.paidAt, locale)}`);
+      if (receipt.station) doc.text(`${t.station}: ${receipt.station}`);
       if (receipt.cashier) doc.text(`${t.cashier}: ${receipt.cashier}`);
       this.rule(doc);
       this.itemsTable(doc, receipt.items, t);
