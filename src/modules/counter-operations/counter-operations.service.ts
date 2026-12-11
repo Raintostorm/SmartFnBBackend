@@ -718,6 +718,8 @@ export class CounterOperationsService {
           where: { status: PaymentStatus.SUCCESS },
           orderBy: { paidAt: 'desc' },
           take: 1,
+          // quầy thu ngân nhận tiền, in trên bill
+          include: { station: { select: { name: true } } },
         },
         branch: {
           include: { chain: { include: { branding: true } }, receiptSetting: true },
@@ -750,6 +752,8 @@ export class CounterOperationsService {
           .join(', '),
         phone: order.branch.phone,
       },
+      /** Tên quầy thu ngân nhận tiền (từ giao dịch thanh toán thành công); bill in dòng "Quầy thu ngân". */
+      station: order.payments[0]?.station?.name ?? null,
       cashier: order.createdByCashier
         ? `${order.createdByCashier.firstName} ${order.createdByCashier.lastName}`.trim()
         : null,

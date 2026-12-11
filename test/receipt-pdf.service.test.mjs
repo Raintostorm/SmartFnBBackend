@@ -61,6 +61,15 @@ describe('Cashier archived receipt PDF', () => {
     assert.ok(withLogo.readUInt32BE(20) > without.readUInt32BE(20), 'logo should add height');
   });
 
+  it('prints the cashier station line only when the payment has a station', async () => {
+    const pdf = new ReceiptPdfService();
+    const raster = new ReceiptRasterService();
+    const without = await raster.render(await pdf.render({ ...sampleReceipt(), station: null }));
+    const withStation = await raster.render(await pdf.render(sampleReceipt()));
+
+    assert.ok(withStation.readUInt32BE(20) > without.readUInt32BE(20), 'station line should add height');
+  });
+
   it('skips a logo PDFKit cannot draw instead of failing the receipt', async () => {
     const result = await new ReceiptPdfService().render({
       ...sampleReceipt(),
@@ -130,6 +139,7 @@ function sampleReceipt() {
       address: '1 Nguyễn Huệ, TP.HCM',
       phone: '0900000000',
     },
+    station: 'Quầy 1',
     cashier: 'Thu Ngân',
     items: [
       {
