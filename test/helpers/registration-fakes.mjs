@@ -7,12 +7,13 @@ const matches = (row, where = {}) =>
     const value = row[key];
     if (condition === null) return value == null;
     if (condition && typeof condition === 'object' && !(condition instanceof Date) && !Array.isArray(condition)) {
-      if ('in' in condition) return condition.in.includes(value);
-      if ('not' in condition) return value !== condition.not;
-      if ('gt' in condition) return value > condition.gt;
-      if ('gte' in condition) return value >= condition.gte;
-      if ('lt' in condition) return value < condition.lt;
-      if ('lte' in condition) return value <= condition.lte;
+      // Every operator present must hold (e.g. gt + lte together for a window).
+      if ('in' in condition && !condition.in.includes(value)) return false;
+      if ('not' in condition && (condition.not === null ? value == null : value === condition.not)) return false;
+      if ('gt' in condition && !(value > condition.gt)) return false;
+      if ('gte' in condition && !(value >= condition.gte)) return false;
+      if ('lt' in condition && !(value < condition.lt)) return false;
+      if ('lte' in condition && !(value <= condition.lte)) return false;
       return true;
     }
     return value === condition;

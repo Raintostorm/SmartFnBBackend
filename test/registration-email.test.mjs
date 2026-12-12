@@ -33,6 +33,8 @@ describe('registration emails', () => {
     ['REGISTRATION_EXPIRED', {}],
     ['REGISTRATION_APPLICATION_REJECTED', {}],
     ['REGISTRATION_ACTIVATION', { setupTokenEncrypted: sealed('act-token'), setupPath: '/activate', monthlyPrice: 500000, expiresAt: new Date().toISOString() }],
+    ['REGISTRATION_ACTIVATION_REMINDER', { setupTokenEncrypted: sealed('act-token'), setupPath: '/activate', monthlyPrice: 500000, expiresAt: new Date().toISOString() }],
+    ['REGISTRATION_APPROVAL_EXPIRED', { setupPath: '/signup' }],
   ]) {
     it(`${template} escapes every user-supplied value`, async () => {
       const { html, status } = await render(template, { ...hostile, ...extra });
@@ -47,6 +49,29 @@ describe('registration emails', () => {
   it('the tracking mail links to the tracking page with the token', async () => {
     const { html } = await render('REGISTRATION_SUBMITTED', { businessName: 'Quán', setupTokenEncrypted: sealed('track-token'), setupPath: '/registration/track' });
     assert.ok(html.includes('https://app.example.com/registration/track?token=track-token'));
+  });
+
+  it('the reminder names the plan, price and expiry and links to the activation page with the new token', async () => {
+    const { html, status } = await render('REGISTRATION_ACTIVATION_REMINDER', { businessName: 'Quán', planName: 'Tiêu chuẩn', monthlyPrice: 500000, expiresAt: '2026-12-20T03:00:00.000Z', setupTokenEncrypted: sealed('new-token'), setupPath: '/activate' });
+    assert.equal(status, 'SENT');
+    assert.match(html, /sắp hết hạn/);
+    assert.match(html, /Tiêu chuẩn/);
+    assert.match(html, /500\.000/);
+    assert.match(html, /20\/12\/2026/);
+    assert.ok(html.includes('https://app.example.com/activate?token=new-token'));
+  });
+
+  it('the activation mail footer says reopening the link gets a new one', async () => {
+    const { html } = await render('REGISTRATION_ACTIVATION', { businessName: 'Quán', setupTokenEncrypted: sealed('act-token'), setupPath: '/activate' });
+    assert.match(html, /mở lại liên kết này để nhận liên kết mới/);
+    assert.equal(html.includes('liên hệ bộ phận hỗ trợ để được cấp lại'), false);
+  });
+
+  it('the approval-expired mail points to the sign-up page and carries no token', async () => {
+    const { html } = await render('REGISTRATION_APPROVAL_EXPIRED', { businessName: 'Quán', applicationCode: 'APP-1', setupPath: '/signup' });
+    assert.ok(html.includes('https://app.example.com/signup'));
+    assert.equal(html.includes('token='), false);
+    assert.match(html, /quá 30 ngày/);
   });
 
   it('the approval mail shows the monthly price and names both activation options', async () => {

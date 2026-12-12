@@ -265,6 +265,11 @@ enum RegistrationApplicationStatus {
   EXPIRED
 }
 
+enum RegistrationExpiredReason {
+  NEEDS_INFO_TIMEOUT
+  APPROVAL_TIMEOUT
+}
+
 enum RegistrationBusinessType {
   ENTERPRISE
   HOUSEHOLD
@@ -743,6 +748,10 @@ model RegistrationApplication {
   needsInfoExpiresAt  DateTime?                     @map("needs_info_expires_at") @db.Timestamptz(6)
   /// When the application reached a final state (rejected, cancelled, expired, activated): starts the 30-day document retention.
   closedAt            DateTime?                     @map("closed_at") @db.Timestamptz(6)
+  /// Approved applications must be activated before this moment (approval + 30 days); null on rows approved before this rule.
+  approvalExpiresAt   DateTime?                     @map("approval_expires_at") @db.Timestamptz(6)
+  /// Why the application is EXPIRED: no supplement in 7 days, or approved but never activated in 30 days.
+  expiredReason       RegistrationExpiredReason?    @map("expired_reason")
   status              RegistrationApplicationStatus @default(PENDING)
   rejectionReason     String?                       @map("rejection_reason") @db.VarChar(1000)
   reviewedById        String?                       @map("reviewed_by_id") @db.Uuid
@@ -766,6 +775,7 @@ model RegistrationApplication {
   @@index([representativeEmail])
   @@index([status, needsInfoExpiresAt])
   @@index([status, closedAt])
+  @@index([status, approvalExpiresAt])
   @@map("registration_applications")
 }
 

@@ -22,6 +22,7 @@ import {
 } from 'class-validator';
 import {
   RegistrationApplicationStatus,
+  RegistrationExpiredReason,
   SubscriptionCheckoutStatus,
 } from '../../../generated/prisma/client.js';
 
@@ -54,6 +55,11 @@ export class ListRegistrationApplicationsQueryDto extends PaginationQueryDto {
   @IsOptional()
   @IsEnum(RegistrationApplicationStatus)
   status?: RegistrationApplicationStatus;
+
+  @ApiPropertyOptional({ enum: RegistrationExpiredReason, description: 'With status=EXPIRED: no supplement in time, or approved but never activated' })
+  @IsOptional()
+  @IsEnum(RegistrationExpiredReason)
+  expiredReason?: RegistrationExpiredReason;
 }
 
 /** BR-96: the reviewer confirms every check before approving; all five must be true. */

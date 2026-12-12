@@ -39,7 +39,7 @@ function setup() {
     registrationApplication: applications,
     registrationDocument,
     registrationIpAttempt: {
-      count: async ({ where }) => attempts.filter((r) => r.ipAddress === where.ipAddress && r.kind === where.kind && r.createdAt > where.createdAt.gt).length,
+      findMany: async ({ where }) => attempts.filter((r) => r.ipAddress === where.ipAddress && r.kind === where.kind && r.createdAt > where.createdAt.gt),
       create: async ({ data }) => { attempts.push({ ...data, createdAt: new Date() }); },
     },
     emailOutbox: outbox,
@@ -183,6 +183,16 @@ describe('applicant tracking link', () => {
     const text = JSON.stringify(view);
     assert.equal(/storageKey|registration-documents|https?:|checksum|url/i.test(text), false);
     assert.equal(view.canSupplement, false);
+    assert.equal(view.approvalExpiresAt, null, 'the approval deadline is only shown once approved');
+  });
+
+  it('shows the approval deadline while APPROVED and the reason once EXPIRED', async () => {
+    const { service, token, app } = await submitted();
+    const deadline = new Date(Date.now() + 20 * 86_400_000);
+    Object.assign(app, { status: 'APPROVED', approvalExpiresAt: deadline });
+    assert.equal((await service.getTracking(token)).approvalExpiresAt.getTime(), deadline.getTime());
+    Object.assign(app, { status: 'EXPIRED', expiredReason: 'APPROVAL_TIMEOUT' });
+    await assert.rejects(() => service.getTracking(token), (e) => code(e) === 'TRACKING_CLOSED' && e.getResponse().expiredReason === 'APPROVAL_TIMEOUT');
   });
 
   it('is invalid for unknown tokens and for every final state', async () => {

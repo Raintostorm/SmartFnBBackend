@@ -107,6 +107,10 @@ export class EmailOutboxService {
     const body =
       message.template === 'REGISTRATION_ACTIVATION'
         ? this.activationHtml(payload, setupUrl, hasLogo)
+        : message.template === 'REGISTRATION_ACTIVATION_REMINDER'
+        ? this.activationHtml(payload, setupUrl, hasLogo, true)
+        : message.template === 'REGISTRATION_APPROVAL_EXPIRED'
+        ? this.approvalExpiredHtml(payload, `${publicWebUrl}/signup`, hasLogo)
         : message.template === 'REGISTRATION_SUBMITTED'
         ? this.registrationSubmittedHtml(payload, setupUrl, hasLogo)
         : message.template === 'REGISTRATION_NEEDS_INFO'
@@ -168,7 +172,7 @@ export class EmailOutboxService {
         sentAt,
       },
     });
-    if (message.template === 'REGISTRATION_ACTIVATION') {
+    if (message.template === 'REGISTRATION_ACTIVATION' || message.template === 'REGISTRATION_ACTIVATION_REMINDER') {
       const token = this.readSetupToken(payload);
       if (token) {
         await this.prisma.registrationApplication.updateMany({
@@ -269,7 +273,7 @@ export class EmailOutboxService {
     });
   }
 
-  private activationHtml(payload: SetupPayload, activationUrl: string, hasLogo: boolean): string {
+  private activationHtml(payload: SetupPayload, activationUrl: string, hasLogo: boolean, reminder = false): string {
     const business = payload.businessName ?? 'doanh nghiệp của bạn';
     const expiry = formatVnDateTime(payload.expiresAt);
     const details: EmailDetail[] = [{ label: 'Doanh nghiệp', value: business }];
@@ -278,18 +282,20 @@ export class EmailOutboxService {
     if (expiry) details.push({ label: 'Liên kết hết hạn', value: expiry });
     return renderEmailLayout({
       hasLogo,
-      preheader: `Hồ sơ ${business} đã được duyệt. Kích hoạt doanh nghiệp ngay.`,
+      preheader: reminder ? `Liên kết kích hoạt của ${business} sắp hết hạn.` : `Hồ sơ ${business} đã được duyệt. Kích hoạt doanh nghiệp ngay.`,
       eyebrow: 'Đăng ký doanh nghiệp',
-      title: 'Hồ sơ của bạn đã được duyệt',
+      title: reminder ? 'Liên kết kích hoạt sắp hết hạn' : 'Hồ sơ của bạn đã được duyệt',
       greeting: payload.employeeName ? `Xin chào ${payload.employeeName},` : 'Xin chào,',
       paragraphs: [
-        `Chúc mừng! Hồ sơ đăng ký của ${business} đã được đội ngũ Smart F&B phê duyệt.`,
+        reminder
+          ? `Hồ sơ đăng ký của ${business} đã được duyệt nhưng doanh nghiệp chưa được kích hoạt. Liên kết kích hoạt sắp hết hạn; liên kết dưới đây thay cho liên kết trong email trước.`
+          : `Chúc mừng! Hồ sơ đăng ký của ${business} đã được đội ngũ Smart F&B phê duyệt.`,
         'Bước tiếp theo, mở trang kích hoạt và chọn một trong hai cách: thanh toán tháng đầu của gói đã được duyệt qua PayOS, hoặc dùng thử miễn phí 14 ngày gói Cơ bản (mỗi mã số thuế chỉ dùng thử một lần). Tài khoản Brand Manager sẽ được cấp ngay sau khi kích hoạt.',
       ],
       details,
       cta: { label: 'Kích hoạt doanh nghiệp', url: activationUrl },
       showFallbackLink: true,
-      footnotes: ['Liên kết kích hoạt chỉ dùng được một lần. Nếu liên kết hết hạn, vui lòng liên hệ bộ phận hỗ trợ để được cấp lại.'],
+      footnotes: ['Liên kết kích hoạt chỉ dùng được một lần. Nếu liên kết hết hạn, mở lại liên kết này để nhận liên kết mới.'],
     });
   }
 
@@ -353,6 +359,23 @@ export class EmailOutboxService {
       ],
       details,
       footnotes: ['Bạn có thể nộp hồ sơ mới bất cứ lúc nào.'],
+    });
+  }
+
+  private approvalExpiredHtml(payload: SetupPayload, signupUrl: string, hasLogo: boolean): string {
+    const business = payload.businessName ?? 'doanh nghiệp';
+    const details: EmailDetail[] = [{ label: 'Doanh nghiệp', value: business }];
+    if (payload.applicationCode) details.push({ label: 'Mã hồ sơ', value: payload.applicationCode });
+    return renderEmailLayout({
+      hasLogo,
+      preheader: `Hồ sơ đăng ký ${business} đã hết hạn kích hoạt.`,
+      eyebrow: 'Đăng ký doanh nghiệp',
+      title: 'Hồ sơ đã hết hạn kích hoạt',
+      greeting: payload.representativeName ? `Xin chào ${payload.representativeName},` : 'Xin chào,',
+      paragraphs: [`Hồ sơ đăng ký của ${business} đã được duyệt nhưng quá 30 ngày chưa được kích hoạt nên đã hết hạn. Các liên kết kích hoạt trước đó không còn dùng được.`],
+      details,
+      cta: { label: 'Nộp hồ sơ mới', url: signupUrl },
+      showFallbackLink: true,
     });
   }
 

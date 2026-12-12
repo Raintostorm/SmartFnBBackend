@@ -25,7 +25,7 @@ function setup({ apps = [], docs = [], mails = [], config = {} } = {}) {
   const storage = { deletePrivate: async (key) => { stored.delete(key); } };
   const emails = fakeEmails();
   const documents = new RegistrationDocumentsService(prisma, storage, fakeConfig());
-  const worker = new RegistrationMaintenanceWorker(prisma, fakeConfig(config), emails, documents, { purgeOld: async () => 0 });
+  const worker = new RegistrationMaintenanceWorker(prisma, fakeConfig(config), emails, documents, { purgeOld: async () => 0 }, { expireApproval: async () => 'SKIPPED' });
   return { worker, applications, registrationDocument, emailOutbox, platformSupportAction, stored, emails };
 }
 
@@ -122,6 +122,12 @@ describe('registration email retry', () => {
 
   it('runOnce runs every task and reports counts', async () => {
     const { worker } = setup({ config: { EMAIL_API_KEY: 'key' } });
-    assert.deepEqual(await worker.runOnce(), { expired: 0, filesDeleted: 0, emailsRetried: 0 });
+    assert.deepEqual(await worker.runOnce(), { expired: 0, approvalsExpired: 0, remindersSent: 0, filesDeleted: 0, emailsRetried: 0 });
+  });
+
+  it('re-sends the reminder and approval-expiry emails like the other registration emails', async () => {
+    const { RETRYABLE_REGISTRATION_TEMPLATES } = await import('../dist/modules/platform-admin/registration/registration-maintenance.worker.js');
+    assert.ok(RETRYABLE_REGISTRATION_TEMPLATES.includes('REGISTRATION_ACTIVATION_REMINDER'));
+    assert.ok(RETRYABLE_REGISTRATION_TEMPLATES.includes('REGISTRATION_APPROVAL_EXPIRED'));
   });
 });

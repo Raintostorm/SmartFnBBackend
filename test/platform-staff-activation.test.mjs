@@ -132,7 +132,7 @@ it('activates a Basic trial once, provisions Owner after the choice, and emails 
 
 it('keeps the activation link when PayOS cannot verify cancellation or reports a payment during resend', async () => {
   const pending = { id: 'qr', providerOrderCode: '123', paymentLinkId: 'link' };
-  const service = new PlatformAdminService({ registrationCheckout: { findFirst: async () => pending } });
+  const service = new PlatformAdminService({ registrationCheckout: { findFirst: async () => pending }, registrationApplication: { findUnique: async () => ({ status: 'APPROVED', approvalExpiresAt: null }) } });
   service.payosCredentials = () => ({});
   service.payos = { getPayment: async () => { throw Error('offline'); } };
   await assert.rejects(service.resendActivation('app', 'resend', 'staff'), e => e.getStatus() === 409);

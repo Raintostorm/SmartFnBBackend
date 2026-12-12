@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   GoneException,
+  HttpException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -31,7 +32,19 @@ import type {
 } from './dto/platform-admin.dto.js';
 import { countUsage, effectiveLimits } from '../subscription/subscription-usage.js';
 import { SubscriptionScheduleService } from '../subscription/subscription-schedule.service.js';
-import { APPROVAL_CHECKLIST_KEYS, NEEDS_INFO_TTL_MS, TRACKING_PATH, apiError, taxCodeKeyFromStored } from './registration/registration-rules.js';
+import {
+  ACTIVATION_LINK_TTL_MS,
+  APPROVAL_CHECKLIST_KEYS,
+  APPROVAL_TTL_MS,
+  NEEDS_INFO_TTL_MS,
+  TRACKING_PATH,
+  activationLinkExpiry,
+  apiError,
+  approvalIsOver,
+  maskEmail,
+  taxCodeKeyFromStored,
+} from './registration/registration-rules.js';
+import { RegistrationIpLimitService } from './registration/registration-ip-limit.service.js';
 
 const servicePlanSelect = {
   id: true,
@@ -87,12 +100,14 @@ export class PlatformAdminService {
     private readonly config: ConfigService,
     private readonly payos: PayosApiService,
     private readonly schedule: SubscriptionScheduleService,
+    private readonly ipLimit: RegistrationIpLimitService,
   ) {}
 
   async listRegistrationApplications(query: ListRegistrationApplicationsQueryDto) {
     const search = query.search?.trim();
     const where: Prisma.RegistrationApplicationWhereInput = {
       status: query.status,
+      ...(query.expiredReason ? { expiredReason: query.expiredReason } : {}),
       ...(search
         ? {
             OR: [
@@ -130,7 +145,7 @@ export class PlatformAdminService {
     const out = new Map<string, { status: string; attempts: number; lastError: string | null; sentAt: Date | null }>();
     if (recipients.length === 0) return out;
     const rows = await this.prisma.emailOutbox.findMany({
-      where: { template: 'REGISTRATION_ACTIVATION', recipient: { in: recipients } },
+      where: { template: { in: ['REGISTRATION_ACTIVATION', 'REGISTRATION_ACTIVATION_REMINDER'] }, recipient: { in: recipients } },
       orderBy: { createdAt: 'desc' },
       select: { recipient: true, status: true, attempts: true, lastError: true, sentAt: true },
     });
@@ -158,7 +173,7 @@ export class PlatformAdminService {
         where,
         select: {
           id: true, applicationCode: true, businessName: true, representativeName: true, representativeEmail: true, representativePhone: true,
-          requestedPlanId: true, reviewedAt: true, activationSentAt: true, activationExpiresAt: true, activationLastOpenedAt: true,
+          requestedPlanId: true, reviewedAt: true, activationSentAt: true, activationExpiresAt: true, activationLastOpenedAt: true, approvalExpiresAt: true,
           approvedPlan: { select: { id: true, code: true, name: true, monthlyPrice: true } },
           activationCheckouts: { orderBy: { createdAt: 'desc' }, take: 10, select: { id: true, planId: true, amount: true, status: true, checkoutUrl: true, paidAt: true, createdAt: true } },
         },
@@ -174,7 +189,9 @@ export class PlatformAdminService {
       const sentAt = row.activationSentAt;
       // The link is valid for seven days. Use its issue time for QR filtering even if email delivery
       // is still pending; a previous link's checkout must not appear under the new link.
-      const issuedAt = row.activationExpiresAt ? new Date(row.activationExpiresAt.getTime() - 7 * 24 * 60 * 60_000) : row.reviewedAt;
+      const linkStart = row.activationExpiresAt ? row.activationExpiresAt.getTime() - ACTIVATION_LINK_TTL_MS : null;
+      // A link cut short by the approval deadline started later than expiry - 7 days; never earlier than the review itself.
+      const issuedAt = linkStart === null ? row.reviewedAt : new Date(Math.max(linkStart, row.reviewedAt?.getTime() ?? 0));
       const current = activationCheckouts.filter((c) => c.planId === row.approvedPlan?.id && (!issuedAt || c.createdAt >= issuedAt));
       const qr = current.find((c) => !!c.checkoutUrl) ?? null;
       const latest = current[0] ?? null;
@@ -182,6 +199,7 @@ export class PlatformAdminService {
         ...row,
         activationSentAt: sentAt,
         linkExpired: !row.activationExpiresAt || row.activationExpiresAt.getTime() <= now,
+        approvalExpired: !!row.approvalExpiresAt && row.approvalExpiresAt.getTime() <= now,
         emailDeliveryStatus: emailStatuses.get(row.representativeEmail)?.status ?? null,
         emailDelivery: emailStatuses.get(row.representativeEmail) ?? null,
         firstPeriodQr: {
@@ -332,17 +350,18 @@ export class PlatformAdminService {
 
     const token = randomBytes(32).toString('base64url');
     const now = new Date();
-    const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60_000);
+    const approvalExpiresAt = new Date(now.getTime() + APPROVAL_TTL_MS);
+    const expiresAt = activationLinkExpiry(now, approvalExpiresAt);
     const checklist = Object.fromEntries(APPROVAL_CHECKLIST_KEYS.map((key) => [key, true]));
     const email = await this.prisma.$transaction(async (tx) => {
       // Conditional on the current state: two reviewers clicking at once cannot both win.
       const updated = await tx.registrationApplication.updateMany({
         where: { id, status: 'PENDING' },
-        data: { status: 'APPROVED', approvedPlanId: plan.id, reviewedById: adminUserId, reviewedAt: now, rejectionReason: null, activationTokenHash: this.hashToken(token), activationExpiresAt: expiresAt, activationSentAt: null, activationLastOpenedAt: null },
+        data: { status: 'APPROVED', approvedPlanId: plan.id, reviewedById: adminUserId, reviewedAt: now, rejectionReason: null, approvalExpiresAt, activationTokenHash: this.hashToken(token), activationExpiresAt: expiresAt, activationSentAt: null, activationLastOpenedAt: null },
       });
       if (updated.count !== 1) return null;
       // BR-06: review decisions are audited with actor, time, the approved plan and the checklist snapshot (BR-96).
-      await this.audit(tx, { actorUserId: adminUserId, applicationId: id, action: 'APPROVE_APPLICATION', note: dto.note?.trim() || 'Duyệt hồ sơ đăng ký', details: { fromStatus: 'PENDING', toStatus: 'APPROVED', planId: plan.id, activationExpiresAt: expiresAt.toISOString(), checklist } });
+      await this.audit(tx, { actorUserId: adminUserId, applicationId: id, action: 'APPROVE_APPLICATION', note: dto.note?.trim() || 'Duyệt hồ sơ đăng ký', details: { fromStatus: 'PENDING', toStatus: 'APPROVED', planId: plan.id, activationExpiresAt: expiresAt.toISOString(), approvalExpiresAt: approvalExpiresAt.toISOString(), checklist } });
       return tx.emailOutbox.create({ data: {
         recipient: application.representativeEmail,
         subject: 'Kích hoạt doanh nghiệp Smart F&B',
@@ -581,21 +600,36 @@ export class PlatformAdminService {
   }
 
 
+  /** Resend and change-plan are closed once the 30-day approval window is over (the worker then expires the application). */
+  private assertApprovalOpen(application: { approvalExpiresAt?: Date | null }, now = new Date()) {
+    if (approvalIsOver(application.approvalExpiresAt, now)) {
+      throw new ConflictException(apiError('APPROVAL_EXPIRED', 'Hồ sơ đã quá 30 ngày kể từ khi được duyệt nên không thể cấp lại liên kết kích hoạt.'));
+    }
+  }
+
+  private errorCode(error: unknown): string | undefined {
+    if (!(error instanceof HttpException)) return undefined;
+    const body = error.getResponse();
+    return typeof body === 'object' && body !== null ? (body as { code?: string }).code : undefined;
+  }
+
   async changeApprovedPlan(id: string, planId: string, note: string, actorUserId: string) {
     if (note.trim().length < 3) throw new BadRequestException('Nhập ghi chú yêu cầu ít nhất 3 ký tự');
     const plan = await this.getActivePlan(planId);
     if (plan.code === 'TRIAL' || plan.monthlyPrice.lte(0)) throw new BadRequestException('Chọn một gói trả phí. Dùng thử do người nộp chọn ở trang kích hoạt.');
     const token = randomBytes(32).toString('base64url');
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60_000);
+    const now = new Date();
     const emailId = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${id}))`;
       const application = await tx.registrationApplication.findUnique({ where: { id } });
       if (!application || application.status !== 'APPROVED') throw new ConflictException('Only approved applications awaiting activation can change plan');
+      this.assertApprovalOpen(application, now);
       const checkout = await tx.registrationCheckout.findFirst({ where: { applicationId: id }, select: { id: true } });
       if (checkout) throw new ConflictException('Hồ sơ đã tạo hóa đơn kỳ đầu. Sau khi kích hoạt, có thể đăng ký đổi gói cho kỳ kế tiếp.');
       if (application.approvedPlanId === planId) throw new BadRequestException('Chọn gói khác với gói đã duyệt');
+      const expiresAt = activationLinkExpiry(now, application.approvalExpiresAt);
       await tx.registrationApplication.update({ where: { id }, data: { approvedPlanId: planId, activationTokenHash: this.hashToken(token), activationExpiresAt: expiresAt, activationSentAt: null, activationLastOpenedAt: null } });
-      await tx.platformSupportAction.create({ data: { actorUserId, actorType: 'USER', applicationId: id, action: 'CHANGE_APPROVED_PLAN', note: note.trim(), details: { fromPlanId: application.approvedPlanId, toPlanId: planId } } });
+      await tx.platformSupportAction.create({ data: { actorUserId, actorType: 'USER', applicationId: id, action: 'CHANGE_APPROVED_PLAN', note: note.trim(), details: { fromPlanId: application.approvedPlanId, toPlanId: planId, activationExpiresAt: expiresAt.toISOString() } } });
       const email = await tx.emailOutbox.create({ data: { recipient: application.representativeEmail, subject: 'Cập nhật gói kích hoạt Smart F&B', template: 'REGISTRATION_ACTIVATION', payload: { businessName: application.businessName, employeeName: application.representativeName, setupTokenEncrypted: this.emails.sealSetupToken(token), setupPath: '/activate', expiresAt: expiresAt.toISOString(), planName: plan.name } } });
       return email.id;
     });
@@ -606,9 +640,8 @@ export class PlatformAdminService {
   private async retireRegistrationQr(pending: { providerOrderCode: string; paymentLinkId: string | null }) {
     const credentials = this.payosCredentials();
     const key = pending.paymentLinkId ?? pending.providerOrderCode;
-    const readState = () => this.payos.getPayment(credentials, key).catch(() => {
-      throw new ConflictException('Chưa xác minh được trạng thái QR với PayOS. Vui lòng thử lại sau.');
-    });
+    const checkPending = () => new ConflictException(apiError('PAYMENT_CHECK_PENDING', 'Chưa xác minh được trạng thái QR với PayOS. Vui lòng thử lại sau.'));
+    const readState = () => this.payos.getPayment(credentials, key).catch(() => { throw checkPending(); });
     let state = await readState();
     if (state.status === 'PENDING' && !state.amountPaid) {
       try { await this.payos.cancelPayment(credentials, key, 'Thay liên kết thanh toán kích hoạt'); }
@@ -618,42 +651,140 @@ export class PlatformAdminService {
     if (state.status === 'PAID' || Number(state.amountPaid) > 0) {
       if (Number.isSafeInteger(state.amountPaid) && Number(state.amountPaid) > 0)
         await this.completePaidActivation(pending.providerOrderCode, Number(state.amountPaid));
-      throw new ConflictException('PayOS đã ghi nhận tiền. Kiểm tra trạng thái kích hoạt hoặc đối soát trước khi tiếp tục.');
+      throw new ConflictException(apiError('PAYMENT_RECORDED', 'PayOS đã ghi nhận tiền. Kiểm tra trạng thái kích hoạt hoặc đối soát trước khi tiếp tục.'));
     }
-    if (!['CANCELLED', 'EXPIRED'].includes(state.status ?? ''))
-      throw new ConflictException('Chưa xác nhận được việc hủy QR tại PayOS. Vui lòng kiểm tra lại.');
+    if (!['CANCELLED', 'EXPIRED'].includes(state.status ?? '')) throw checkPending();
   }
 
+  /** PS-01: Platform Staff sends a new activation link (note required). */
   async resendActivation(id: string, note: string, actorUserId: string) {
+    await this.reissueActivation(id, { actor: { type: 'USER', userId: actorUserId }, note: note.trim(), subject: 'Liên kết kích hoạt Smart F&B mới' });
+    return this.getRegistrationApplication(id);
+  }
+
+  /**
+   * Issues a new activation link for an APPROVED application: a waiting first-period QR is retired with PayOS first,
+   * then, under the application lock, the old link dies (new hash), pending checkouts fail, the action is audited
+   * and the email is queued. `onlyIfTokenHash` is the applicant path: the link they hold must still be the current,
+   * expired one, so a link renewed meanwhile (by Platform Staff, say) is not replaced a second time.
+   */
+  private async reissueActivation(id: string, options: { actor: { type: 'USER' | 'APPLICANT'; userId?: string }; note: string; subject: string; onlyIfTokenHash?: string }) {
+    const before = await this.prisma.registrationApplication.findUnique({ where: { id }, select: { status: true, approvalExpiresAt: true } });
+    if (!before || before.status !== 'APPROVED') throw new ConflictException('Only approved applications awaiting activation can receive a new link');
+    this.assertApprovalOpen(before);
     const pending = await this.prisma.registrationCheckout.findFirst({
       where: { applicationId: id, status: 'PENDING' }, orderBy: { createdAt: 'desc' },
     });
     if (pending) await this.retireRegistrationQr(pending);
     const token = randomBytes(32).toString('base64url');
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60_000);
-    const email = await this.prisma.$transaction(async (tx) => {
+    const now = new Date();
+    const issued = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${id}))`;
       const application = await tx.registrationApplication.findUnique({ where: { id }, include: { approvedPlan: true } });
       if (!application || application.status !== 'APPROVED') throw new ConflictException('Only approved applications awaiting activation can receive a new link');
+      if (options.onlyIfTokenHash) {
+        if (application.activationTokenHash !== options.onlyIfTokenHash) throw new ConflictException(apiError('LINK_ALREADY_RENEWED', 'Một liên kết mới đã được gửi tới email của bạn. Hãy mở liên kết trong email gần nhất.'));
+        if (application.activationExpiresAt && application.activationExpiresAt > now) throw new ConflictException(apiError('LINK_STILL_VALID', 'Liên kết hiện tại vẫn còn hiệu lực.'));
+      }
+      this.assertApprovalOpen(application, now);
       const current = await tx.registrationCheckout.findFirst({
         where: { applicationId: id, status: { in: ['PENDING', 'NEEDS_REVIEW'] } }, orderBy: { createdAt: 'desc' },
       });
       if (current && (current.status === 'NEEDS_REVIEW' || current.id !== pending?.id))
         throw new ConflictException('Thanh toán đã thay đổi. Tải lại hồ sơ để kiểm tra.');
+      const expiresAt = activationLinkExpiry(now, application.approvalExpiresAt);
       await tx.registrationApplication.update({ where: { id }, data: { activationTokenHash: this.hashToken(token), activationExpiresAt: expiresAt, activationSentAt: null, activationLastOpenedAt: null } });
       await tx.registrationCheckout.updateMany({ where: { applicationId: id, status: 'PENDING' }, data: { status: 'FAILED' } });
-      await tx.platformSupportAction.create({ data: { actorUserId, applicationId: id, action: 'RESEND_ACTIVATION', note: note.trim() } });
-      return tx.emailOutbox.create({ data: { recipient: application.representativeEmail, subject: 'Liên kết kích hoạt Smart F&B mới', template: 'REGISTRATION_ACTIVATION', payload: { businessName: application.businessName, employeeName: application.representativeName, setupTokenEncrypted: this.emails.sealSetupToken(token), setupPath: '/activate', expiresAt: expiresAt.toISOString(), planName: application.approvedPlan?.name } } });
+      await this.audit(tx, { actorType: options.actor.type, actorUserId: options.actor.userId ?? null, applicationId: id, action: 'RESEND_ACTIVATION', note: options.note, details: { activationExpiresAt: expiresAt.toISOString() } });
+      const email = await tx.emailOutbox.create({ data: { recipient: application.representativeEmail, subject: options.subject, template: 'REGISTRATION_ACTIVATION', payload: { businessName: application.businessName, employeeName: application.representativeName, setupTokenEncrypted: this.emails.sealSetupToken(token), setupPath: '/activate', expiresAt: expiresAt.toISOString(), planName: application.approvedPlan?.name } } });
+      return { emailId: email.id, expiresAt, recipient: application.representativeEmail };
     });
-    await this.emails.deliver(email.id);
-    return this.getRegistrationApplication(id);
+    await this.emails.deliver(issued.emailId);
+    return issued;
+  }
+
+  /**
+   * The applicant asks for a new link from the "link expired" page. Limits (per IP, then per application) apply before
+   * anything is issued; the answer carries only the masked address and the new expiry.
+   */
+  async resendActivationToApplicant(token: string, ipAddress?: string) {
+    await this.ipLimit.hitResendIp(ipAddress);
+    const application = await this.findActivation(token, false, true);
+    if (application.activationExpiresAt && application.activationExpiresAt > new Date()) {
+      throw new ConflictException(apiError('LINK_STILL_VALID', 'Liên kết hiện tại vẫn còn hiệu lực. Hãy mở liên kết trong email gần nhất.'));
+    }
+    await this.ipLimit.hitResendApplication(application.id);
+    try {
+      const issued = await this.reissueActivation(application.id, {
+        actor: { type: 'APPLICANT' },
+        note: 'Người nộp hồ sơ tự gửi lại liên kết kích hoạt',
+        subject: 'Liên kết kích hoạt Smart F&B mới',
+        onlyIfTokenHash: this.hashToken(token),
+      });
+      return { maskedEmail: maskEmail(issued.recipient), expiresAt: issued.expiresAt };
+    } catch (error) {
+      if (this.errorCode(error) === 'PAYMENT_RECORDED') {
+        // PayOS had already taken the money: the payment is settled above, so the page should go to "activated".
+        const fresh = await this.prisma.registrationApplication.findUnique({ where: { id: application.id }, select: { status: true } });
+        if (fresh?.status === 'ACTIVATED') throw new ConflictException(apiError('ALREADY_ACTIVATED', 'Doanh nghiệp đã được kích hoạt. Vui lòng đăng nhập.'));
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Worker step: an APPROVED application past its 30-day approval window. A first-period QR is checked with PayOS first:
+   * paid → activate instead; otherwise the waiting QR is cancelled. Then the application becomes EXPIRED (APPROVAL_TIMEOUT)
+   * and is closed (the evidence-file retention starts). The link hash is kept so the page can say why it no longer works.
+   */
+  async expireApproval(id: string): Promise<'EXPIRED' | 'ACTIVATED' | 'SKIPPED'> {
+    const pending = await this.prisma.registrationCheckout.findFirst({ where: { applicationId: id, status: 'PENDING' }, orderBy: { createdAt: 'desc' } });
+    if (pending) {
+      try {
+        await this.retireRegistrationQr(pending);
+      } catch (error) {
+        const code = this.errorCode(error);
+        if (code === 'PAYMENT_RECORDED') {
+          const fresh = await this.prisma.registrationApplication.findUnique({ where: { id }, select: { status: true } });
+          return fresh?.status === 'ACTIVATED' ? 'ACTIVATED' : 'SKIPPED';
+        }
+        if (code === 'PAYMENT_CHECK_PENDING') return 'SKIPPED';
+        throw error;
+      }
+    }
+    const now = new Date();
+    const emailId = await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${id}))`;
+      // Money was recorded for this application: Platform Staff settles it, the application must not expire under them.
+      if (await tx.registrationCheckout.findFirst({ where: { applicationId: id, status: { in: ['PAID', 'NEEDS_REVIEW'] } }, select: { id: true } })) return null;
+      const result = await tx.registrationApplication.updateMany({
+        where: { id, status: 'APPROVED', approvalExpiresAt: { lte: now } },
+        data: { status: 'EXPIRED', expiredReason: 'APPROVAL_TIMEOUT', closedAt: now, activationExpiresAt: now },
+      });
+      if (result.count !== 1) return null;
+      await tx.registrationCheckout.updateMany({ where: { applicationId: id, status: 'PENDING' }, data: { status: 'FAILED' } });
+      await this.audit(tx, { actorType: 'SYSTEM', applicationId: id, action: 'EXPIRE_APPROVAL', note: 'Quá 30 ngày kể từ khi duyệt mà chưa kích hoạt', details: { fromStatus: 'APPROVED', toStatus: 'EXPIRED', expiredReason: 'APPROVAL_TIMEOUT' } });
+      const application = await tx.registrationApplication.findUniqueOrThrow({ where: { id }, select: { applicationCode: true, businessName: true, representativeName: true, representativeEmail: true } });
+      const email = await tx.emailOutbox.create({ data: {
+        recipient: application.representativeEmail,
+        subject: 'Hồ sơ đăng ký Smart F&B đã hết hạn kích hoạt',
+        template: 'REGISTRATION_APPROVAL_EXPIRED',
+        payload: { applicationCode: application.applicationCode, businessName: application.businessName, representativeName: application.representativeName, setupPath: '/signup' },
+      } });
+      return email.id;
+    });
+    if (!emailId) return 'SKIPPED';
+    await this.emails.deliver(emailId).catch(() => undefined);
+    return 'EXPIRED';
   }
 
   /**
    * Resolves an activation link. Failures carry a stable `code` so the web can show the right page:
-   * INVALID (unknown), EXPIRED (past 7 days), ALREADY_ACTIVATED, CANCELLED.
+   * INVALID (unknown, or the link was replaced), EXPIRED (past its 7 days; carries the masked address and `canResend`),
+   * APPROVAL_EXPIRED (30 days since approval), ALREADY_ACTIVATED, CANCELLED.
+   * `allowExpiredLink` is for the applicant's "send me a new link" call, which needs the application of an expired link.
    */
-  private async findActivation(token: string, allowActivated = false) {
+  private async findActivation(token: string, allowActivated = false, allowExpiredLink = false) {
     const application = await this.prisma.registrationApplication.findUnique({ where: { activationTokenHash: this.hashToken(token) }, include: { approvedPlan: { select: servicePlanSelect } } });
     if (!application) throw new NotFoundException(apiError('INVALID', 'Liên kết kích hoạt không hợp lệ.'));
     if (application.status === 'ACTIVATED') {
@@ -661,9 +792,15 @@ export class PlatformAdminService {
       throw new ConflictException(apiError('ALREADY_ACTIVATED', 'Doanh nghiệp đã được kích hoạt. Vui lòng đăng nhập.'));
     }
     if (application.status === 'CANCELLED') throw new GoneException(apiError('CANCELLED', 'Hồ sơ đã được hủy.'));
+    const approvalExpired = apiError('APPROVAL_EXPIRED', 'Hồ sơ đã quá 30 ngày kể từ khi được duyệt mà chưa kích hoạt. Vui lòng nộp hồ sơ mới.');
+    if (application.status === 'EXPIRED' && application.expiredReason === 'APPROVAL_TIMEOUT') throw new GoneException(approvalExpired);
     if (application.status !== 'APPROVED') throw new NotFoundException(apiError('INVALID', 'Liên kết kích hoạt không hợp lệ.'));
+    // The worker does the bookkeeping within minutes; the link must not work, or say the wrong thing, in the meantime.
+    if (approvalIsOver(application.approvalExpiresAt)) throw new GoneException(approvalExpired);
     if (!application.activationExpiresAt || application.activationExpiresAt <= new Date()) {
-      throw new GoneException(apiError('EXPIRED', 'Liên kết kích hoạt đã hết hạn. Vui lòng liên hệ nền tảng để được gửi lại.'));
+      if (allowExpiredLink) return application;
+      const recorded = await this.prisma.registrationCheckout.findFirst({ where: { applicationId: application.id, status: { in: ['PAID', 'NEEDS_REVIEW'] } }, select: { id: true } });
+      throw new GoneException(apiError('EXPIRED', 'Liên kết kích hoạt đã hết hạn.', { maskedEmail: maskEmail(application.representativeEmail), canResend: !recorded }));
     }
     return application;
   }

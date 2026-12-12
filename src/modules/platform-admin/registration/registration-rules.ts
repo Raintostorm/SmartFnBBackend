@@ -16,8 +16,32 @@ export const NEEDS_INFO_TTL_MS = 7 * DAY_MS;
 export const DOCUMENT_RETENTION_MS = 30 * DAY_MS;
 export const SIGNED_LINK_TTL_SECONDS = 5 * 60;
 
-/** BR-117: at most this many submissions per hour for one email address, so the form cannot be used to flood someone else's mailbox. */
+/** BR-100: at most this many submissions per hour for one email address, so the form cannot be used to flood someone else's mailbox. */
 export const SUBMIT_PER_EMAIL_PER_HOUR = 3;
+
+/** An activation link works for 7 days from the moment it is issued (approve, change plan, resend), never past the approval deadline. */
+export const ACTIVATION_LINK_TTL_MS = 7 * DAY_MS;
+/** An approved application that is still not activated this long after approval expires (APPROVAL_TIMEOUT). */
+export const APPROVAL_TTL_MS = 30 * DAY_MS;
+/** The reminder email goes out when the current link has at most this much time left. */
+export const ACTIVATION_REMINDER_BEFORE_MS = 2 * DAY_MS;
+
+/** Applicant-requested new activation link: per application (at most 1 per 10 minutes and 3 per day) and per IP (10 per hour). */
+export const RESEND_MIN_INTERVAL_MS = 10 * 60_000;
+export const RESEND_PER_APPLICATION_PER_DAY = 3;
+export const RESEND_PER_IP_PER_HOUR = 10;
+
+export type ExpiredReasonName = 'NEEDS_INFO_TIMEOUT' | 'APPROVAL_TIMEOUT';
+
+/** Expiry of a link issued at `now`: 7 days, capped by the approval deadline when there is one (older rows have none). */
+export function activationLinkExpiry(now: Date, approvalExpiresAt?: Date | null): Date {
+  const full = now.getTime() + ACTIVATION_LINK_TTL_MS;
+  return new Date(approvalExpiresAt ? Math.min(full, approvalExpiresAt.getTime()) : full);
+}
+
+export function approvalIsOver(approvalExpiresAt: Date | null | undefined, now = new Date()): boolean {
+  return Boolean(approvalExpiresAt) && approvalExpiresAt!.getTime() <= now.getTime();
+}
 
 /** Frontend route that shows the applicant tracking page; the email link is `<PUBLIC_WEB_URL>/registration/track?token=…`. */
 export const TRACKING_PATH = '/registration/track';

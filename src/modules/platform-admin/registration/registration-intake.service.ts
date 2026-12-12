@@ -70,7 +70,7 @@ export class RegistrationIntakeService {
     const email = normalizeEmail(dto.representativeEmail);
     // Files are checked before anything is stored, whether or not this email already has an application (same behaviour either way).
     const prepared = await this.documents.prepareAll(this.documents.pickFiles(files, DOCUMENT_TYPES));
-    // BR-117: counted only once the submission is otherwise acceptable, so fixing a typo does not use up the allowance.
+    // BR-100: counted only once the submission is otherwise acceptable, so fixing a typo does not use up the allowance.
     await this.ipLimit.hitEmail(email);
 
     const openBefore = await this.prisma.registrationApplication.findFirst({ where: { representativeEmail: email, status: { in: [...OPEN_STATUSES] } }, select: { id: true } });
@@ -165,7 +165,7 @@ export class RegistrationIntakeService {
     if (!application) throw new NotFoundException(apiError('INVALID', 'Liên kết theo dõi không hợp lệ hoặc đã hết hiệu lực.'));
     if (!(OPEN_STATUSES as readonly string[]).includes(application.status)) {
       // The link still identifies the application but serves nothing; the holder only learns that it is closed and how.
-      throw new GoneException(apiError('TRACKING_CLOSED', 'Hồ sơ đã kết thúc nên liên kết theo dõi không còn dùng được.', { status: application.status }));
+      throw new GoneException(apiError('TRACKING_CLOSED', 'Hồ sơ đã kết thúc nên liên kết theo dõi không còn dùng được.', { status: application.status, expiredReason: application.expiredReason ?? null }));
     }
     return application;
   }
@@ -186,6 +186,8 @@ export class RegistrationIntakeService {
       expectedBranchCount: application.expectedBranchCount,
       requestedPlan: application.requestedPlan,
       submittedAt: application.createdAt,
+      // Only while waiting for activation: the date by which the application must be activated (30 days after approval).
+      approvalExpiresAt: application.status === 'APPROVED' ? application.approvalExpiresAt : null,
       documents: documents.map((document) => ({ type: document.type, version: document.version, uploadedAt: document.uploadedAt })),
       needsInfo: needsInfo ? { documentTypes: application.needsInfoTypes, note: application.needsInfoNote, expiresAt: application.needsInfoExpiresAt } : null,
       canSupplement: Boolean(needsInfo),
