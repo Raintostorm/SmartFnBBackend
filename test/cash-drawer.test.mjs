@@ -17,11 +17,18 @@ const STATION = 'station-1';
 const cashier = { id: 'u-c', role: 'CASHIER', branchId: BRANCH, employeeId: 'emp-cashier' };
 const manager = { id: 'u-m', role: 'MANAGER', branchId: BRANCH, employeeId: 'emp-manager' };
 const otherManager = { id: 'u-m2', role: 'MANAGER', branchId: BRANCH, employeeId: 'emp-manager-2' };
+const CHAIN = 'chain-1';
+const owner = { id: 'u-o', role: 'OWNER', ownerId: 'owner-1', branchId: null, employeeId: null };
+const strangerOwner = { id: 'u-o2', role: 'OWNER', ownerId: 'owner-2', branchId: null, employeeId: null };
 
 /** Giả lập đủ phần Prisma mà CashDrawerService dùng: so khớp bằng, null, { gte, lt }, { in }. */
 function fakeDb() {
   const tables = {
+    branch: [{ id: BRANCH, chainId: CHAIN, name: 'Chi nhánh 1', deletedAt: null }],
     posStation: [{ id: STATION, branchId: BRANCH, name: 'Quầy 1', status: 'ACTIVE' }],
+    cashDrawerPolicySetting: [],
+    owner: [{ id: 'owner-1', firstName: 'Ngô', lastName: 'Hải' }],
+    ownerChainAssignment: [{ ownerId: 'owner-1', chainId: CHAIN }],
     cashDrawer: [],
     cashDrawerCount: [],
     cashDrawerMovement: [],
@@ -32,13 +39,25 @@ function fakeDb() {
       { id: 'emp-manager-2', firstName: 'Phạm', lastName: 'Lan' },
     ],
   };
+  // Quan hệ lồng nhau trong where: station → quầy, branch → chi nhánh; chain luôn còn hoạt động.
+  const related = {
+    station: (row) => tables.posStation.find((s) => s.id === row.stationId),
+    branch: (row) => tables.branch.find((b) => b.id === row.branchId),
+    chain: () => ({ deletedAt: null }),
+  };
   const matches = (row, where = {}) =>
     Object.entries(where).every(([key, cond]) => {
       const value = row[key];
+      if (key in related && value === undefined && cond && typeof cond === 'object') {
+        const target = related[key](row);
+        return Boolean(target) && matches(target, cond);
+      }
       if (cond === null) return value === null || value === undefined;
       if (cond && typeof cond === 'object' && !(cond instanceof Date) && !Prisma.Decimal.isDecimal(cond)) {
         if ('in' in cond) return cond.in.includes(value);
+        if ('not' in cond) return cond.not === null ? value !== null && value !== undefined : value !== cond.not;
         if (value === null || value === undefined) return false;
+        if ('gt' in cond && !(Number(value) > cond.gt)) return false;
         if ('gte' in cond && !(value >= cond.gte)) return false;
         if ('lt' in cond && !(value < cond.lt)) return false;
         return true;
@@ -73,6 +92,14 @@ function fakeDb() {
       for (const [key, value] of Object.entries(data)) row[key] = value === Prisma.DbNull ? null : value;
       return row;
     },
+    upsert: async ({ where, create, update }) => {
+      const row = tables[name].find((r) => matches(r, where));
+      if (row) return Object.assign(row, update, { updatedAt: new Date() });
+      const created = { ...create, updatedAt: new Date() };
+      tables[name].push(created);
+      return created;
+    },
+    count: async ({ where } = {}) => tables[name].filter((r) => matches(r, where)).length,
   });
   const db = {
     tables,
@@ -97,6 +124,7 @@ function fakeDb() {
       resolutionNote: null,
       resolvedAt: null,
       resolvedById: null,
+      resolvedByOwnerId: null,
     })),
     cashDrawerMovement: model('cashDrawerMovement', () => ({
       reviewedByEmployeeId: null,
@@ -105,6 +133,10 @@ function fakeDb() {
     })),
     cashLedgerEntry: model('cashLedgerEntry'),
     employee: model('employee'),
+    branch: model('branch'),
+    cashDrawerPolicySetting: model('cashDrawerPolicySetting'),
+    owner: model('owner'),
+    ownerChainAssignment: model('ownerChainAssignment'),
     $queryRaw: async () => [],
     $transaction: async (fn) => fn(db),
   };
@@ -298,6 +330,7 @@ describe('Cash drawer per counter', () => {
         branchId: BRANCH,
         stationId: STATION,
         countedByEmployeeId: manager.employeeId,
+        countedByRole: 'MANAGER',
         varianceStatus: 'NEEDS_EXPLANATION',
         countedAmount: D(0),
       },
@@ -317,5 +350,85 @@ describe('Cash drawer per counter', () => {
       service.cashierCount(cashier, { stationId: STATION, amount: 0 }),
       (error) => error.getStatus() === 409,
     );
+  });
+});
+
+describe('Cash drawer for the Brand Manager', () => {
+  const policy = {
+    blindCount: false,
+    defaultKeep: 300_000,
+    cashierSpendLimit: 200_000,
+    autoAcceptVariance: 2_000,
+    recountThreshold: 20_000,
+  };
+
+  it('applies the chain policy to every counter of the chain', async () => {
+    const { service } = await setup();
+    await assert.rejects(
+      service.ownerUpdatePolicy(owner, CHAIN, { ...policy, recountThreshold: 1_000 }),
+      (error) => error.getStatus() === 400,
+      'recount threshold below the auto-accepted difference',
+    );
+    await assert.rejects(
+      service.ownerUpdatePolicy(strangerOwner, CHAIN, policy),
+      (error) => error.getStatus() === 404,
+    );
+    await assert.rejects(service.ownerUpdatePolicy(manager, CHAIN, policy), (error) => error.getStatus() === 403);
+
+    const saved = await service.ownerUpdatePolicy(owner, CHAIN, policy);
+    assert.equal(saved.policyIsDefault, false);
+    const view = await service.cashierView(cashier, STATION);
+    assert.equal(view.policy.cashierSpendLimit, 200_000);
+    assert.equal(view.expected.toNumber(), 545_000, 'blind count is off for this chain');
+    const { needsApproval } = await service.cashierMovement(cashier, {
+      stationId: STATION,
+      type: 'CASH_OUT',
+      reason: 'OPERATING',
+      amount: 150_000,
+      note: 'Sửa máy xay',
+    });
+    assert.equal(needsApproval, false, 'within the chain limit');
+  });
+
+  it('lets the Brand Manager resolve a count the Store Manager made', async () => {
+    const { db, service } = await setup();
+    const count = await db.cashDrawerCount.create({
+      data: {
+        branchId: BRANCH,
+        stationId: STATION,
+        countedAt: new Date(),
+        countedByEmployeeId: manager.employeeId,
+        countedByRole: 'MANAGER',
+        varianceStatus: 'NEEDS_EXPLANATION',
+        countedAmount: D(480_000),
+        expectedAmount: D(495_000),
+        variance: D(-15_000),
+        closedAt: new Date(),
+        handoverAmount: D(80_000),
+      },
+    });
+
+    const overview = await service.ownerOverview(owner, CHAIN, { filter: 'escalated' });
+    assert.equal(overview.policyIsDefault, true);
+    assert.equal(overview.branches.length, 1);
+    assert.equal(overview.branches[0].escalated, 1);
+    assert.equal(overview.branches[0].handoverPendingAmount.toNumber(), 80_000);
+    assert.equal(overview.branches[0].cashInDrawers.toNumber(), 545_000);
+    assert.equal(overview.counts.length, 1);
+    assert.equal(overview.counts[0].escalated, true);
+    assert.equal(overview.counts[0].branchName, 'Chi nhánh 1');
+
+    const resolved = await service.ownerResolve(owner, CHAIN, count.id, {
+      resolution: 'STAFF_COMPENSATION',
+      note: 'Quản lý nộp bù',
+    });
+    assert.equal(resolved.varianceStatus, 'RESOLVED');
+    assert.equal(resolved.resolvedByName, 'Ngô Hải');
+    assert.equal(resolved.resolvedByBrandManager, true);
+    await assert.rejects(
+      service.ownerResolve(owner, CHAIN, count.id, { resolution: 'ACCEPT_LOSS', note: 'Lần nữa' }),
+      (error) => error.getStatus() === 409,
+    );
+    assert.equal((await service.ownerOverview(owner, CHAIN, {})).counts.length, 0, 'nothing open left');
   });
 });

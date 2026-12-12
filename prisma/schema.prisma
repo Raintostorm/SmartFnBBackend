@@ -467,6 +467,7 @@ model RestaurantChain {
   payosChannel            PayosChannel?
   payosChannelAuditLogs   PayosChannelAuditLog[]
   cashLedgerEntries       CashLedgerEntry[]
+  cashDrawerPolicy        CashDrawerPolicySetting?
 
   @@index([status])
   @@map("restaurant_chains")
@@ -2196,6 +2197,8 @@ model CashDrawerCount {
   resolutionNote         String?                  @map("resolution_note") @db.VarChar(500)
   resolvedAt             DateTime?                @map("resolved_at") @db.Timestamptz(6)
   resolvedById           String?                  @map("resolved_by_employee_id") @db.Uuid
+  /// Brand Manager xử lý lần chốt (lần chốt do chính Store Manager đứng quầy được chuyển lên).
+  resolvedByOwnerId      String?                  @map("resolved_by_owner_id") @db.Uuid
   createdAt              DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
 
   station PosStation @relation(fields: [stationId], references: [id], onDelete: Restrict)
@@ -2203,6 +2206,22 @@ model CashDrawerCount {
   @@index([stationId, countedAt])
   @@index([branchId, countedAt])
   @@map("cash_drawer_counts")
+}
+
+/// Chính sách két tiền mặt của một chuỗi, do Brand Manager đặt. Chưa có dòng thì dùng mặc định trong code.
+model CashDrawerPolicySetting {
+  chainId            String   @id @map("chain_id") @db.Uuid
+  blindCount         Boolean  @map("blind_count")
+  defaultKeep        Decimal  @map("default_keep") @db.Decimal(14, 2)
+  cashierSpendLimit  Decimal  @map("cashier_spend_limit") @db.Decimal(14, 2)
+  autoAcceptVariance Decimal  @map("auto_accept_variance") @db.Decimal(14, 2)
+  recountThreshold   Decimal  @map("recount_threshold") @db.Decimal(14, 2)
+  updatedByOwnerId   String?  @map("updated_by_owner_id") @db.Uuid
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  chain RestaurantChain @relation(fields: [chainId], references: [id], onDelete: Cascade)
+
+  @@map("cash_drawer_policies")
 }
 
 model OrderTrackingToken {

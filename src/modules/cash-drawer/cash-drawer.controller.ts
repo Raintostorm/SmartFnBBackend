@@ -1,4 +1,14 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Put,
+  Query,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AppRole } from '../auth/app-role.enum.js';
 import { SWAGGER_ACCESS_TOKEN } from '../auth/auth.constants.js';
@@ -13,9 +23,11 @@ import {
   DrawerCountDto,
   ExplainDrawerCountDto,
   InitDrawerDto,
+  OwnerDrawerQueryDto,
   ReceiveHandoverDto,
   ResolveDrawerCountDto,
   ReviewDrawerMovementDto,
+  UpdateCashDrawerPolicyDto,
   UpdateDrawerDto,
 } from './cash-drawer.dto.js';
 import { CashDrawerService } from './cash-drawer.service.js';
@@ -157,5 +169,48 @@ export class ManagerCashDrawerController {
     @Body() dto: ResolveDrawerCountDto,
   ) {
     return this.drawers.managerResolve(user, countId, dto);
+  }
+}
+
+@ApiBearerAuth(SWAGGER_ACCESS_TOKEN)
+@ApiTags('Brand Manager · Cash drawers')
+@Roles(AppRole.OWNER)
+@Controller('restaurant-chains/:chainId/cash-drawers')
+export class OwnerCashDrawerController {
+  constructor(private readonly drawers: CashDrawerService) {}
+
+  @Get()
+  @ApiOperation({
+    summary: 'Cash drawer policy, per-branch status and drawer counts of an assigned chain',
+  })
+  overview(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('chainId', ParseUUIDPipe) chainId: string,
+    @Query() query: OwnerDrawerQueryDto,
+  ) {
+    return this.drawers.ownerOverview(user, chainId, query);
+  }
+
+  @Put('policy')
+  @ApiOperation({ summary: 'Set the cash drawer policy for every branch of the chain' })
+  updatePolicy(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('chainId', ParseUUIDPipe) chainId: string,
+    @Body() dto: UpdateCashDrawerPolicyDto,
+  ) {
+    return this.drawers.ownerUpdatePolicy(user, chainId, dto);
+  }
+
+  @Post('counts/:countId/resolve')
+  @ApiOperation({
+    summary: 'Resolve a drawer variance in the chain, including counts a Store Manager made',
+  })
+  resolve(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('chainId', ParseUUIDPipe) chainId: string,
+    @Param('countId', ParseUUIDPipe) countId: string,
+    @Body() dto: ResolveDrawerCountDto,
+  ) {
+    return this.drawers.ownerResolve(user, chainId, countId, dto);
   }
 }
