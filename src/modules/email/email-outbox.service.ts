@@ -49,6 +49,15 @@ type SetupPayload = {
   selfReset?: boolean;
   loginEmail?: string;
   applicationCode?: string;
+  monthlyPrice?: number;
+  documentTypes?: string[];
+  noteText?: string;
+};
+
+const DOCUMENT_LABEL: Record<string, string> = {
+  BUSINESS_CERT: 'Giấy chứng nhận đăng ký doanh nghiệp / hộ kinh doanh',
+  ID_FRONT: 'CCCD người đại diện (mặt trước)',
+  ID_BACK: 'CCCD người đại diện (mặt sau)',
 };
 
 @Injectable()
@@ -98,6 +107,14 @@ export class EmailOutboxService {
     const body =
       message.template === 'REGISTRATION_ACTIVATION'
         ? this.activationHtml(payload, setupUrl, hasLogo)
+        : message.template === 'REGISTRATION_SUBMITTED'
+        ? this.registrationSubmittedHtml(payload, setupUrl, hasLogo)
+        : message.template === 'REGISTRATION_NEEDS_INFO'
+        ? this.registrationNeedsInfoHtml(payload, setupUrl, hasLogo)
+        : message.template === 'REGISTRATION_CANCELLED'
+        ? this.registrationClosedHtml(payload, hasLogo, 'cancelled')
+        : message.template === 'REGISTRATION_EXPIRED'
+        ? this.registrationClosedHtml(payload, hasLogo, 'expired')
         : message.template === 'PLATFORM_INVOICE'
         ? this.platformInvoiceHtml(payload, hasLogo)
         : message.template === 'TRIAL_EXPIRING'
@@ -257,6 +274,7 @@ export class EmailOutboxService {
     const expiry = formatVnDateTime(payload.expiresAt);
     const details: EmailDetail[] = [{ label: 'Doanh nghiệp', value: business }];
     if (payload.planName) details.push({ label: 'Gói được duyệt', value: payload.planName });
+    if (typeof payload.monthlyPrice === 'number') details.push({ label: 'Giá mỗi tháng', value: formatVnd(payload.monthlyPrice) });
     if (expiry) details.push({ label: 'Liên kết hết hạn', value: expiry });
     return renderEmailLayout({
       hasLogo,
@@ -266,12 +284,75 @@ export class EmailOutboxService {
       greeting: payload.employeeName ? `Xin chào ${payload.employeeName},` : 'Xin chào,',
       paragraphs: [
         `Chúc mừng! Hồ sơ đăng ký của ${business} đã được đội ngũ Smart F&B phê duyệt.`,
-        'Bước tiếp theo: chọn dùng thử miễn phí hoặc thanh toán để kích hoạt doanh nghiệp. Tài khoản Brand Manager sẽ được cấp ngay sau khi kích hoạt.',
+        'Bước tiếp theo, mở trang kích hoạt và chọn một trong hai cách: thanh toán tháng đầu của gói đã được duyệt qua PayOS, hoặc dùng thử miễn phí 14 ngày gói Cơ bản (mỗi mã số thuế chỉ dùng thử một lần). Tài khoản Brand Manager sẽ được cấp ngay sau khi kích hoạt.',
       ],
       details,
       cta: { label: 'Kích hoạt doanh nghiệp', url: activationUrl },
       showFallbackLink: true,
       footnotes: ['Liên kết kích hoạt chỉ dùng được một lần. Nếu liên kết hết hạn, vui lòng liên hệ bộ phận hỗ trợ để được cấp lại.'],
+    });
+  }
+
+  private registrationSubmittedHtml(payload: SetupPayload, trackUrl: string, hasLogo: boolean): string {
+    const business = payload.businessName ?? 'doanh nghiệp của bạn';
+    const details: EmailDetail[] = [{ label: 'Doanh nghiệp', value: business }];
+    if (payload.applicationCode) details.push({ label: 'Mã hồ sơ', value: payload.applicationCode });
+    return renderEmailLayout({
+      hasLogo,
+      preheader: `Smart F&B đã nhận hồ sơ đăng ký của ${business}.`,
+      eyebrow: 'Đăng ký doanh nghiệp',
+      title: 'Đã nhận hồ sơ đăng ký',
+      greeting: payload.representativeName ? `Xin chào ${payload.representativeName},` : 'Xin chào,',
+      paragraphs: [
+        `Chúng tôi đã nhận hồ sơ đăng ký của ${business}. Nhân viên nền tảng sẽ kiểm tra minh chứng và phản hồi qua email.`,
+        'Dùng liên kết bên dưới để theo dõi trạng thái, bổ sung minh chứng khi được yêu cầu hoặc hủy hồ sơ.',
+      ],
+      details,
+      cta: { label: 'Theo dõi hồ sơ', url: trackUrl },
+      showFallbackLink: true,
+      footnotes: ['Liên kết theo dõi là riêng tư, đừng chia sẻ. Gửi hồ sơ lại với cùng email sẽ tạo liên kết mới và vô hiệu liên kết cũ.'],
+    });
+  }
+
+  private registrationNeedsInfoHtml(payload: SetupPayload, trackUrl: string, hasLogo: boolean): string {
+    const business = payload.businessName ?? 'doanh nghiệp của bạn';
+    const expiry = formatVnDateTime(payload.expiresAt);
+    const details: EmailDetail[] = [{ label: 'Doanh nghiệp', value: business }];
+    if (payload.applicationCode) details.push({ label: 'Mã hồ sơ', value: payload.applicationCode });
+    (payload.documentTypes ?? []).forEach((type) => details.push({ label: 'Cần nộp lại', value: DOCUMENT_LABEL[type] ?? type }));
+    if (expiry) details.push({ label: 'Hạn bổ sung', value: expiry });
+    return renderEmailLayout({
+      hasLogo,
+      preheader: `Hồ sơ ${business} cần bổ sung minh chứng.`,
+      eyebrow: 'Đăng ký doanh nghiệp',
+      title: 'Hồ sơ cần bổ sung minh chứng',
+      greeting: payload.representativeName ? `Xin chào ${payload.representativeName},` : 'Xin chào,',
+      paragraphs: ['Nhân viên nền tảng cần bạn nộp lại một số minh chứng để tiếp tục duyệt hồ sơ.'],
+      details,
+      notice: { tone: 'warning', title: 'Ghi chú từ nền tảng', text: payload.noteText ?? '' },
+      cta: { label: 'Bổ sung minh chứng', url: trackUrl },
+      showFallbackLink: true,
+      footnotes: ['Nếu không bổ sung trước hạn, hồ sơ sẽ tự đóng và bạn cần nộp lại từ đầu.'],
+    });
+  }
+
+  private registrationClosedHtml(payload: SetupPayload, hasLogo: boolean, kind: 'cancelled' | 'expired'): string {
+    const business = payload.businessName ?? 'doanh nghiệp';
+    const details: EmailDetail[] = [{ label: 'Doanh nghiệp', value: business }];
+    if (payload.applicationCode) details.push({ label: 'Mã hồ sơ', value: payload.applicationCode });
+    return renderEmailLayout({
+      hasLogo,
+      preheader: kind === 'cancelled' ? `Hồ sơ đăng ký ${business} đã được hủy.` : `Hồ sơ đăng ký ${business} đã hết hạn bổ sung.`,
+      eyebrow: 'Đăng ký doanh nghiệp',
+      title: kind === 'cancelled' ? 'Hồ sơ đã được hủy' : 'Hồ sơ đã hết hạn bổ sung',
+      greeting: payload.representativeName ? `Xin chào ${payload.representativeName},` : 'Xin chào,',
+      paragraphs: [
+        kind === 'cancelled'
+          ? `Hồ sơ đăng ký của ${business} đã được hủy theo yêu cầu. Mọi liên kết trước đó của hồ sơ không còn dùng được.`
+          : `Hồ sơ đăng ký của ${business} đã quá 7 ngày chưa được bổ sung minh chứng nên đã đóng lại.`,
+      ],
+      details,
+      footnotes: ['Bạn có thể nộp hồ sơ mới bất cứ lúc nào.'],
     });
   }
 

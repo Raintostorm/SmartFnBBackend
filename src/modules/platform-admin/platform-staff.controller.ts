@@ -7,6 +7,8 @@ import { SWAGGER_ACCESS_TOKEN } from '../auth/auth.constants.js';
 import type { AuthenticatedUser } from '../auth/auth.interfaces.js';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
+import { RegistrationDocumentsService } from './registration/registration-documents.service.js';
+import { RequestRegistrationInfoDto } from './registration/registration.dto.js';
 import { ApproveRegistrationApplicationDto, ChangeApprovedPlanDto, ListRegistrationApplicationsQueryDto, NextPeriodDraftQueryDto, PaginationQueryDto, PlatformSupportNoteDto, RejectRegistrationApplicationDto, SupportNextPeriodDto } from './dto/platform-admin.dto.js';
 import { PlatformAdminService } from './platform-admin.service.js';
 
@@ -15,7 +17,7 @@ import { PlatformAdminService } from './platform-admin.service.js';
 @ApiBearerAuth(SWAGGER_ACCESS_TOKEN)
 @Controller('platform-staff')
 export class PlatformStaffController {
-  constructor(private readonly service: PlatformAdminService, private readonly resets: PasswordResetService) {}
+  constructor(private readonly service: PlatformAdminService, private readonly resets: PasswordResetService, private readonly documents: RegistrationDocumentsService) {}
 
   @Get('registration-applications')
   listApplications(@Query() query: ListRegistrationApplicationsQueryDto) { return this.service.listRegistrationApplications(query); }
@@ -30,6 +32,20 @@ export class PlatformStaffController {
 
   @Post('registration-applications/:id/approve')
   approve(@Param('id', new ParseUUIDPipe()) id: string, @Body() dto: ApproveRegistrationApplicationDto, @CurrentUser() user: AuthenticatedUser) { return this.service.approveRegistrationApplication(id, dto, user.id); }
+
+  @Post('registration-applications/:id/request-info')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Ask the applicant to re-submit specific evidence: PENDING → NEEDS_INFO (note ≥ 3 characters)' })
+  requestInfo(@Param('id', new ParseUUIDPipe()) id: string, @Body() dto: RequestRegistrationInfoDto, @CurrentUser() user: AuthenticatedUser) { return this.service.requestRegistrationInfo(id, dto.documentTypes, dto.note, user.id); }
+
+  /** Metadata only. Opening a file goes through view-link, which is audited. */
+  @Get('registration-applications/:id/documents')
+  listDocuments(@Param('id', new ParseUUIDPipe()) id: string) { return this.documents.listCurrent(id); }
+
+  @Post('registration-applications/:id/documents/:documentId/view-link')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Short-lived (≤ 5 minutes) signed link to one evidence file; writes a DOCUMENT_VIEWED audit row' })
+  viewDocument(@Param('id', new ParseUUIDPipe()) id: string, @Param('documentId', new ParseUUIDPipe()) documentId: string, @CurrentUser() user: AuthenticatedUser) { return this.documents.createViewLink(id, documentId, user.id); }
 
   @Post('registration-applications/:id/reject')
   reject(@Param('id', new ParseUUIDPipe()) id: string, @Body() dto: RejectRegistrationApplicationDto, @CurrentUser() user: AuthenticatedUser) { return this.service.rejectRegistrationApplication(id, dto.reason, user.id); }

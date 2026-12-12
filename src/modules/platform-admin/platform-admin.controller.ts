@@ -41,6 +41,7 @@ import {
   UpdateServicePlanDto,
 } from './dto/platform-admin.dto.js';
 import { PlatformAdminService } from './platform-admin.service.js';
+import { RequestRegistrationInfoDto } from './registration/registration.dto.js';
 import { PasswordResetService } from '../auth/password-reset.service.js';
 
 @Roles(AppRole.ADMIN)
@@ -90,6 +91,13 @@ export class PlatformAdminController {
   @Post('registration-applications/:id/resend-activation')
   resendActivation(@Param('id', new ParseUUIDPipe()) id: string, @Body() dto: PlatformSupportNoteDto, @CurrentUser() admin: AuthenticatedUser) {
     return this.platformAdminService.resendActivation(id, dto.note, admin.id);
+  }
+
+  @Post('registration-applications/:id/request-info')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Ask the applicant to re-submit specific evidence: PENDING → NEEDS_INFO' })
+  requestInfo(@Param('id', new ParseUUIDPipe()) id: string, @Body() dto: RequestRegistrationInfoDto, @CurrentUser() admin: AuthenticatedUser) {
+    return this.platformAdminService.requestRegistrationInfo(id, dto.documentTypes, dto.note, admin.id);
   }
 
   @Post('registration-applications/:id/reject')

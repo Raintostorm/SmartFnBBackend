@@ -194,7 +194,7 @@ test('awaiting-activation list separates "QR created" from "paid" and ignores ch
       approvedPlan: { id: 'pro', code: 'PRO', name: 'Pro', monthlyPrice: new Prisma.Decimal(599000) }, activationCheckouts: [] },
   ];
   let query;
-  const service = new PlatformAdminService({ registrationApplication: { findMany: async (q) => { query = q; return rows; }, count: async () => 2 } }, {}, {});
+  const service = new PlatformAdminService({ registrationApplication: { findMany: async (q) => { query = q; return rows; }, count: async () => 2 }, emailOutbox: { findMany: async () => [] } }, {}, {});
   const page = await service.listAwaitingActivation({ page: 1, limit: 20 });
   assert.equal(query.where.status, 'APPROVED');
   const [a, b] = page.items;

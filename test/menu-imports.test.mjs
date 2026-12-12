@@ -194,6 +194,7 @@ describe('Menu imports', () => {
 
       assert.equal(result.categories[0].items[0].action, 'SKIP');
       assert.equal(result.categories[0].items[0].existingItemId, 'item-1');
+      assert.match(result.categories[0].items[0].warning, /đã có trong danh mục.*25000 ₫/);
       assert.equal(body.messages[1].content, 'Cà phê sữa 25.000');
       assert.equal(request.url, 'http://127.0.0.1:11435/v1/chat/completions');
       assert.equal(request.options.headers.Authorization, 'Bearer qwen-test-key');

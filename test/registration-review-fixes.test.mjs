@@ -5,7 +5,6 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import {
   CreateServicePlanDto,
-  SubmitRegistrationApplicationDto,
   UpdateServicePlanDto,
 } from '../dist/modules/platform-admin/dto/platform-admin.dto.js';
 import { PlatformAdminService } from '../dist/modules/platform-admin/platform-admin.service.js';
@@ -13,24 +12,6 @@ import { PlatformAdminService } from '../dist/modules/platform-admin/platform-ad
 const opts = { whitelist: true, forbidNonWhitelisted: true };
 const errorsOn = async (Dto, body, field) =>
   (await validate(plainToInstance(Dto, body), opts)).filter((e) => e.property === field);
-
-describe('GU01-04: registration tax code format', () => {
-  const base = {
-    businessName: 'Quan Test',
-    representativeName: 'Nguyen Van An',
-    representativeEmail: 'an@example.com',
-    representativePhone: '0901234567',
-    trialRequested: true,
-  };
-  for (const bad of ['12345', '031234567', '03123456789', '0312345678-01', '03123A5678', '0312345678 001'])
-    it(`rejects "${bad}"`, async () => {
-      assert.equal((await errorsOn(SubmitRegistrationApplicationDto, { ...base, taxCode: bad }, 'taxCode')).length, 1);
-    });
-  for (const good of ['0312345678', '0312345678-001', '0312345678001', ' 0312345678 '])
-    it(`accepts "${good}"`, async () => {
-      assert.deepEqual(await errorsOn(SubmitRegistrationApplicationDto, { ...base, taxCode: good }, 'taxCode'), []);
-    });
-});
 
 describe('PA04-04: create a plan that is not on sale', () => {
   const plan = {

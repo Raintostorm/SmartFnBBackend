@@ -1,8 +1,8 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 
 @Injectable()
@@ -11,8 +11,9 @@ export class ReceiptStorageService {
   private readonly bucket: string;
   private readonly localRoot: string;
   private readonly s3: S3Client | null;
+  private privateS3?: S3Client;
 
-  constructor(config: ConfigService) {
+  constructor(private readonly config: ConfigService) {
     const enabled = config.get<boolean>('RECEIPT_PDF_ENABLED', true);
     this.provider = config.get<'local' | 's3'>('RECEIPT_STORAGE_PROVIDER', 'local');
     this.bucket = config.get<string>('RECEIPT_STORAGE_BUCKET', '');
@@ -85,6 +86,75 @@ export class ReceiptStorageService {
     const result = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
     if (!result.Body) throw new NotFoundException('Receipt PDF file was not found');
     return Buffer.from(await result.Body.transformToByteArray());
+  }
+
+  /**
+   * Private files that are not receipts (registration evidence). The caller owns the key prefix; keys are random,
+   * never user-supplied. Object storage is used whenever RECEIPT_STORAGE_PROVIDER=s3, even if receipt PDFs are disabled.
+   */
+  get usesObjectStorage(): boolean {
+    return this.provider === 's3';
+  }
+
+  private objectClient(): S3Client | null {
+    if (this.provider !== 's3') return null;
+    this.privateS3 ??=
+      this.s3 ??
+      new S3Client({
+        region: this.config.get<string>('RECEIPT_STORAGE_REGION', 'auto'),
+        endpoint: this.config.get<string>('RECEIPT_STORAGE_ENDPOINT') || undefined,
+        forcePathStyle: Boolean(this.config.get<string>('RECEIPT_STORAGE_ENDPOINT')),
+        credentials: {
+          accessKeyId: this.config.getOrThrow<string>('RECEIPT_STORAGE_ACCESS_KEY_ID'),
+          secretAccessKey: this.config.getOrThrow<string>('RECEIPT_STORAGE_SECRET_ACCESS_KEY'),
+        },
+      });
+    return this.privateS3;
+  }
+
+  async putPrivate(key: string, data: Buffer, contentType: string): Promise<void> {
+    const client = this.objectClient();
+    if (client) {
+      await client.send(new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: data, ContentType: contentType, CacheControl: 'private, no-store' }));
+      return;
+    }
+    const path = this.localPath(key);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, data, { flag: 'wx' });
+  }
+
+  async readPrivate(key: string): Promise<Buffer> {
+    const client = this.objectClient();
+    if (!client) {
+      try {
+        return await readFile(this.localPath(key));
+      } catch {
+        throw new NotFoundException('File was not found');
+      }
+    }
+    const result = await client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+    if (!result.Body) throw new NotFoundException('File was not found');
+    return Buffer.from(await result.Body.transformToByteArray());
+  }
+
+  async deletePrivate(key: string): Promise<void> {
+    const client = this.objectClient();
+    if (client) {
+      await client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
+      return;
+    }
+    await rm(this.localPath(key), { force: true });
+  }
+
+  /** Short-lived signed URL for object storage; null for local storage (the caller then signs its own route). */
+  async signedPrivateUrl(key: string, expiresInSeconds: number, contentType: string): Promise<string | null> {
+    const client = this.objectClient();
+    if (!client) return null;
+    return getSignedUrl(
+      client,
+      new GetObjectCommand({ Bucket: this.bucket, Key: key, ResponseContentType: contentType, ResponseContentDisposition: 'inline', ResponseCacheControl: 'private, no-store' }),
+      { expiresIn: expiresInSeconds },
+    );
   }
 
   private localPath(key: string) {

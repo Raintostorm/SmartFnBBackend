@@ -26,7 +26,8 @@ it('changes the approved plan only before the first checkout, including for an a
   };
   const service = new PlatformAdminService({
     registrationApplication: tx.registrationApplication,
-    servicePlan: { findFirst: async ({ where }) => ({ id: where.id, name: where.id }) },
+    servicePlan: { findFirst: async ({ where }) => ({ id: where.id, name: where.id, code: 'PRO', monthlyPrice: new Prisma.Decimal(500000) }) },
+    emailOutbox: { findMany: async () => [] },
     $transaction: async work => { locked = false; return work(tx); },
   }, {}, { sealSetupToken: () => 'sealed', deliver: async () => 'SENT' });
   const change = plan => service.changeApprovedPlan(app.id, plan, 'Khách yêu cầu', 'staff');
@@ -59,8 +60,10 @@ it('activates a Basic trial once, provisions Owner after the choice, and emails 
     approvedPlan: { id: 'basic', code: 'BASIC', name: 'Basic' },
     businessName: 'Cafe', representativeName: 'Test Owner',
     representativeEmail: 'owner@example.com', representativePhone: '0900000000',
-    taxCode: null, headquartersAddress: null, reviewedById: 'staff-1',
+    taxCode: '0312345678-001', taxCodeKey: '0312345678', headquartersAddress: null, reviewedById: 'staff-1',
   };
+  const ledger = [];
+  const audits = [];
   const tx = {
     $executeRaw: async () => 1,
     registrationApplication: {
@@ -76,6 +79,8 @@ it('activates a Basic trial once, provisions Owner after the choice, and emails 
     businessSubscription: { create: async ({ data }) => { subscription = data; return { id: 'sub-1' }; } },
     businessSubscriptionEvent: { create: async () => ({}) },
     registrationCheckout: { findFirst: async () => null },
+    trialTaxCodeUsage: { findUnique: async ({ where }) => ledger.find((row) => row.taxCodeKey === where.taxCodeKey) ?? null, create: async ({ data }) => ledger.push(data) },
+    platformSupportAction: { create: async ({ data }) => audits.push(data) },
     passwordSetupToken: { create: async () => ({}) },
     emailOutbox: { create: async ({ data }) => {
       assert.equal(data.payload.setupTokenEncrypted, 'sealed');
@@ -99,6 +104,7 @@ it('activates a Basic trial once, provisions Owner after the choice, and emails 
       findUnique: async () => ({ id: 'basic', isActive: true, maxBranches: 2, maxAccounts: 10, maxTables: 20, brandingEnabled: false, multiBranchComparisonEnabled: false }),
       upsert: async () => ({ id: 'trial', monthlyPrice: new Prisma.Decimal(0) }),
     },
+    trialTaxCodeUsage: tx.trialTaxCodeUsage,
     $transaction: async (work) => { const result = await work(tx); committed = true; return result; },
   };
   const emails = { sealSetupToken: () => 'sealed', deliver: async (id) => { assert.equal(committed, true); assert.equal(id, 'email-1'); return 'FAILED'; } };
@@ -115,7 +121,13 @@ it('activates a Basic trial once, provisions Owner after the choice, and emails 
   assert.equal(periods[0].branchLimit, 3);
   assert.equal(periods[0].accountLimit, 30);
   assert.ok(periods[0].appliedAt);
-  await assert.rejects(() => service.activateTrial(token), /invalid or expired/);
+  // BR-68 ledger and BR-06 audit written in the same transaction.
+  assert.deepEqual(ledger.map((row) => row.taxCodeKey), ['0312345678']);
+  assert.equal(audits.length, 1);
+  assert.equal(audits[0].action, 'ACTIVATE_TRIAL');
+  assert.equal(audits[0].actorType, 'APPLICANT');
+  assert.equal(audits[0].actorUserId, null);
+  await assert.rejects(() => service.activateTrial(token), (error) => error.getResponse().code === 'INVALID');
 });
 
 it('keeps the activation link when PayOS cannot verify cancellation or reports a payment during resend', async () => {
