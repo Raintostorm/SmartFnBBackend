@@ -22,7 +22,6 @@ import {
   normalizeTaxCode,
   type RegistrationDocumentTypeName,
 } from './registration-rules.js';
-import { TurnstileService } from './turnstile.service.js';
 
 type FileMap = Record<string, UploadedFileLike[] | undefined> | undefined;
 
@@ -37,7 +36,6 @@ export class RegistrationIntakeService {
     private readonly config: ConfigService,
     private readonly documents: RegistrationDocumentsService,
     private readonly ipLimit: RegistrationIpLimitService,
-    private readonly turnstile: TurnstileService,
     private readonly platform: PlatformAdminService,
   ) {}
 
@@ -58,7 +56,6 @@ export class RegistrationIntakeService {
 
   async submit(dto: SubmitRegistrationDto, files: FileMap, ipAddress?: string) {
     await this.ipLimit.hit(ipAddress, 'SUBMIT');
-    await this.turnstile.verify(dto.turnstileToken, ipAddress);
     if (dto.consentVersion !== CONSENT_VERSION) {
       throw new BadRequestException(apiError('CONSENT_VERSION_MISMATCH', 'Nội dung đồng ý đã thay đổi. Vui lòng tải lại trang và xác nhận lại.', { consentVersion: CONSENT_VERSION }));
     }

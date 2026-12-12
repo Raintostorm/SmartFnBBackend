@@ -7,7 +7,6 @@ import { RegistrationDocumentsService } from '../dist/modules/platform-admin/reg
 import { RegistrationIntakeService, SUBMIT_RESPONSE } from '../dist/modules/platform-admin/registration/registration-intake.service.js';
 import { RegistrationIpLimitService } from '../dist/modules/platform-admin/registration/registration-ip-limit.service.js';
 import { CONSENT_VERSION } from '../dist/modules/platform-admin/registration/registration-rules.js';
-import { TurnstileService } from '../dist/modules/platform-admin/registration/turnstile.service.js';
 import { fakeConfig, fakeEmails, table } from './helpers/registration-fakes.mjs';
 
 const sha = (value) => createHash('sha256').update(value).digest('hex');
@@ -55,7 +54,6 @@ function setup() {
   const service = new RegistrationIntakeService(
     prisma, emails, config, documents,
     new RegistrationIpLimitService(prisma),
-    new TurnstileService(config),
     { cancelRegistration: async (id, actor) => { cancelled.push([id, actor]); return { cancelled: true }; } },
   );
   // The hourly allowance is its own test; the other tests submit the same address more often than that.

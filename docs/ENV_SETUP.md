@@ -147,8 +147,6 @@ Các biến dưới đây phục vụ ảnh minh chứng và các job của lu�
 
 | Biến | Local | Production | Ý nghĩa |
 | --- | --- | --- | --- |
-| `TURNSTILE_SECRET_KEY` | để trống được (bỏ qua captcha, có log cảnh báo) | **bắt buộc**; thiếu thì nộp hồ sơ trả `503 CAPTCHA_UNAVAILABLE` | Secret Cloudflare Turnstile, kiểm ở server. Site key đặt ở Web |
-| `TURNSTILE_VERIFY_URL` | tuỳ chọn | tuỳ chọn | Chỉ đổi khi cần trỏ tới endpoint khác (ví dụ test) |
 | `RECEIPT_STORAGE_PROVIDER` | `local` | **bắt buộc `s3`** | Ảnh GCN và CCCD dùng chung kho riêng này. Ổ đĩa local bị xoá khi deploy lại, hồ sơ sẽ mất minh chứng |
 | `RECEIPT_STORAGE_ENDPOINT`, `RECEIPT_STORAGE_REGION`, `RECEIPT_STORAGE_BUCKET`, `RECEIPT_STORAGE_ACCESS_KEY_ID`, `RECEIPT_STORAGE_SECRET_ACCESS_KEY` | không cần | bắt buộc khi dùng `s3` | Bucket phải riêng tư (không bật truy cập công khai); BE cấp link ký ngắn hạn |
 | `REGISTRATION_JOBS_ENABLED` | `true` | `true` | Bật job: hết hạn hồ sơ cần bổ sung, xoá file sau 30 ngày, gửi lại email đăng ký lỗi |
