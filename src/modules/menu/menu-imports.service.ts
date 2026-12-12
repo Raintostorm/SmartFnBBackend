@@ -474,6 +474,9 @@ export class MenuImportsService implements OnModuleInit {
               : 'UPDATE_PRICE'
             : 'CREATE';
           item.existingItemId = existing?.id ?? '';
+          item.warning = existing
+            ? `Món đã có trong danh mục (giá hiện tại ${new Prisma.Decimal(existing.price).toFixed(0)} ₫).`
+            : '';
           item.branchIds = [];
         }
       }
