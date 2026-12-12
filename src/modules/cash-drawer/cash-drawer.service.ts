@@ -133,10 +133,29 @@ export class CashDrawerService {
       expected: blind ? null : period.totals.expected,
       totals: blind ? null : period.totals,
       activityCount: period.activities.length,
+      // Chỉ là cờ đủ/thiếu, không lộ số dư khi đếm mù.
+      lowFloat: period.totals.expected.lt(policy.minChangeFloat),
       activities: [...pending, ...period.activities],
       recountPending: drawer.pendingAttempt !== null,
       openCount: openCount ? this.countView(openCount, names) : null,
       counts: counts.map((count) => this.countView(count, names)),
+    };
+  }
+
+  /**
+   * Két có đủ tiền thối không: so tiền thối với số dự kiến trước lần thu này (tờ tiền khách vừa đưa không tự đổi được).
+   * Chỉ biết tổng tiền, không biết từng mệnh giá, nên đây là cảnh báo, không chặn thanh toán.
+   */
+  async cashierChangeCheck(user: AuthenticatedUser, stationId: string, amount: number) {
+    const actor = this.cashierActor(user);
+    await this.station(this.prisma, actor.branchId, stationId);
+    const drawer = await this.prisma.cashDrawer.findUnique({ where: { stationId } });
+    if (!drawer) return { enough: null, lowFloat: false };
+    const policy = await this.policyFor(this.prisma, actor.branchId);
+    const { totals } = await this.period(this.prisma, drawer, new Date());
+    return {
+      enough: totals.expected.gte(amount),
+      lowFloat: totals.expected.lt(policy.minChangeFloat),
     };
   }
 
@@ -310,6 +329,7 @@ export class CashDrawerService {
       select: { id: true, name: true, cashDrawer: true },
     });
     const now = new Date();
+    const policy = await this.policyFor(this.prisma, actor.branchId);
     const drawers = await Promise.all(
       stations.map(async (station) => {
         if (!station.cashDrawer)
@@ -322,6 +342,7 @@ export class CashDrawerService {
           openingAmount: station.cashDrawer.openingAmount,
           defaultKeep: station.cashDrawer.defaultKeep,
           totals: period.totals,
+          lowFloat: period.totals.expected.lt(policy.minChangeFloat),
           activityCount: period.activities.length,
           recountPending: station.cashDrawer.pendingAttempt !== null,
         };
@@ -336,7 +357,7 @@ export class CashDrawerService {
     const requests = await this.pendingMovements(this.prisma, { branchId: actor.branchId });
     const names = await this.names(counts.flatMap((count) => this.countActors(count)));
     return {
-      policy: await this.policyFor(this.prisma, actor.branchId),
+      policy,
       drawers,
       counts: counts.map((count) => ({
         ...this.countView(count, names),
@@ -550,6 +571,8 @@ export class CashDrawerService {
       }),
     );
     const zero = new Prisma.Decimal(0);
+    const setting = await this.prisma.cashDrawerPolicySetting.findUnique({ where: { chainId } });
+    const chainPolicy = setting ? policyFromRow(setting) : this.policy;
     const branchViews = branches.map((branch) => {
       const own = stations.filter((station) => station.branchId === branch.id);
       const drawers = own.filter((station) => station.cashDrawer);
@@ -563,6 +586,9 @@ export class CashDrawerService {
           (sum, station) => sum.add(expectedByStation.get(station.id) ?? zero),
           zero,
         ),
+        lowFloatCount: drawers.filter((station) =>
+          (expectedByStation.get(station.id) ?? zero).lt(chainPolicy.minChangeFloat),
+        ).length,
         overdueCount: drawers.filter(
           (station) => now.getTime() - station.cashDrawer!.periodStartedAt.getTime() > OVERDUE_MS,
         ).length,
@@ -589,9 +615,8 @@ export class CashDrawerService {
     });
     const names = await this.names(counts.flatMap((count) => this.countActors(count)));
     const branchName = new Map(branches.map((branch) => [branch.id, branch.name]));
-    const setting = await this.prisma.cashDrawerPolicySetting.findUnique({ where: { chainId } });
     return {
-      policy: setting ? policyFromRow(setting) : this.policy,
+      policy: chainPolicy,
       policyIsDefault: !setting,
       defaultPolicy: this.policy,
       policyUpdatedAt: setting?.updatedAt ?? null,
@@ -623,6 +648,7 @@ export class CashDrawerService {
       cashierSpendLimit: new Prisma.Decimal(dto.cashierSpendLimit),
       autoAcceptVariance: new Prisma.Decimal(dto.autoAcceptVariance),
       recountThreshold: new Prisma.Decimal(dto.recountThreshold),
+      minChangeFloat: new Prisma.Decimal(dto.minChangeFloat),
       updatedByOwnerId: user.ownerId,
     };
     const saved = await this.prisma.cashDrawerPolicySetting.upsert({

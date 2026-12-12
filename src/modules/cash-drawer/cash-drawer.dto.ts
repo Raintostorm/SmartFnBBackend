@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsBoolean,
   IsEnum,
@@ -27,6 +27,15 @@ export class CashierDrawerQueryDto {
   @ApiProperty({ format: 'uuid', description: 'Quầy thu ngân đang đứng' })
   @IsUUID()
   stationId!: string;
+}
+
+export class ChangeCheckQueryDto extends CashierDrawerQueryDto {
+  @ApiProperty({ minimum: 1, description: 'Tiền phải thối cho khách' })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(MAX_AMOUNT)
+  amount!: number;
 }
 
 export class CreateDrawerMovementDto {
@@ -179,4 +188,13 @@ export class UpdateCashDrawerPolicyDto {
   @Min(0)
   @Max(MAX_AMOUNT)
   recountThreshold!: number;
+
+  @ApiProperty({
+    minimum: 0,
+    description: 'Dự kiến trong két dưới mức này thì báo sắp hết tiền lẻ',
+  })
+  @IsInt()
+  @Min(0)
+  @Max(MAX_AMOUNT)
+  minChangeFloat!: number;
 }
