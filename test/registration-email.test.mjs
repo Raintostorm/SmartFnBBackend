@@ -44,13 +44,6 @@ describe('registration emails', () => {
     });
   }
 
-  it('the OTP mail shows the code (escaped) and drops it from the stored payload after sending', async () => {
-    const { html, row } = await render('REGISTRATION_OTP', { setupTokenEncrypted: sealed('123456'), expiresAt: new Date().toISOString() });
-    assert.ok(html.includes('123456'));
-    assert.equal(JSON.stringify(row.payload).includes('123456'), false);
-    assert.equal('setupTokenEncrypted' in row.payload, false);
-  });
-
   it('the tracking mail links to the tracking page with the token', async () => {
     const { html } = await render('REGISTRATION_SUBMITTED', { businessName: 'Quán', setupTokenEncrypted: sealed('track-token'), setupPath: '/registration/track' });
     assert.ok(html.includes('https://app.example.com/registration/track?token=track-token'));

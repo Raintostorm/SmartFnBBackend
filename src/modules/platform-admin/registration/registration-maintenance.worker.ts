@@ -4,7 +4,6 @@ import { PrismaService } from '../../../database/prisma.service.js';
 import { EmailOutboxService } from '../../email/email-outbox.service.js';
 import { RegistrationDocumentsService } from './registration-documents.service.js';
 import { RegistrationIpLimitService } from './registration-ip-limit.service.js';
-import { RegistrationOtpService } from './registration-otp.service.js';
 
 /** Registration emails that the worker re-sends. OTP codes are deliberately absent: a lost code is requested again. */
 export const RETRYABLE_REGISTRATION_TEMPLATES = [
@@ -38,9 +37,15 @@ export class RegistrationMaintenanceWorker implements OnModuleInit, OnModuleDest
     private readonly config: ConfigService,
     private readonly emails: EmailOutboxService,
     private readonly documents: RegistrationDocumentsService,
-    private readonly otp: RegistrationOtpService,
     private readonly ipLimit: RegistrationIpLimitService,
   ) {}
+
+  /** The email OTP step was removed; its tables stay (no destructive migration) and any old rows are cleared after a day. */
+  private async purgeLegacyOtp(): Promise<void> {
+    const cutoff = new Date(Date.now() - 24 * 60 * 60_000);
+    await this.prisma.registrationEmailOtp.deleteMany({ where: { createdAt: { lt: cutoff } } });
+    await this.prisma.registrationEmailTicket.deleteMany({ where: { createdAt: { lt: cutoff } } });
+  }
 
   onModuleInit() {
     if (!this.config.get<boolean>('REGISTRATION_JOBS_ENABLED', true)) return;
@@ -61,7 +66,7 @@ export class RegistrationMaintenanceWorker implements OnModuleInit, OnModuleDest
       result.expired = await this.expireNeedsInfo().catch((error: unknown) => this.fail('expire NEEDS_INFO', error));
       result.filesDeleted = await this.documents.deleteExpiredFiles().catch((error: unknown) => this.fail('delete evidence files', error));
       result.emailsRetried = await this.retryEmails().catch((error: unknown) => this.fail('retry emails', error));
-      await this.otp.purgeExpired().catch((error: unknown) => this.fail('purge OTPs', error));
+      await this.purgeLegacyOtp().catch((error: unknown) => this.fail('purge legacy OTP rows', error));
       await this.ipLimit.purgeOld().catch((error: unknown) => this.fail('purge IP attempts', error));
       return result;
     } finally {

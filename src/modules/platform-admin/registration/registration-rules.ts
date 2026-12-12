@@ -16,11 +16,8 @@ export const NEEDS_INFO_TTL_MS = 7 * DAY_MS;
 export const DOCUMENT_RETENTION_MS = 30 * DAY_MS;
 export const SIGNED_LINK_TTL_SECONDS = 5 * 60;
 
-export const OTP_TTL_MS = 10 * 60_000;
-export const OTP_MAX_ATTEMPTS = 5;
-export const OTP_RESEND_COOLDOWN_MS = 60_000;
-export const OTP_MAX_PER_HOUR = 5;
-export const TICKET_TTL_MS = 30 * 60_000;
+/** BR-117: at most this many submissions per hour for one email address, so the form cannot be used to flood someone else's mailbox. */
+export const SUBMIT_PER_EMAIL_PER_HOUR = 3;
 
 /** Frontend route that shows the applicant tracking page; the email link is `<PUBLIC_WEB_URL>/registration/track?token=…`. */
 export const TRACKING_PATH = '/registration/track';

@@ -53,7 +53,7 @@ describe('email retry schedule', () => {
     assert.equal(emailRetryDue(3, base, base.getTime() + 60 * 60_000), true);
     assert.equal(emailRetryDue(5, base, base.getTime() + 10 * 24 * 3_600_000), false);
   });
-  it('never retries OTP codes', () => {
+  it('retries only registration mails; the retired OTP template is never re-sent', () => {
     assert.equal(RETRYABLE_REGISTRATION_TEMPLATES.includes('REGISTRATION_OTP'), false);
     for (const template of ['REGISTRATION_ACTIVATION', 'OWNER_ACCOUNT_CREATED', 'REGISTRATION_SUBMITTED', 'REGISTRATION_NEEDS_INFO', 'REGISTRATION_CANCELLED', 'REGISTRATION_EXPIRED'])
       assert.ok(RETRYABLE_REGISTRATION_TEMPLATES.includes(template), template);

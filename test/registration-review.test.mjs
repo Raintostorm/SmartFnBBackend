@@ -310,11 +310,11 @@ describe('who may see evidence and process applications', () => {
     await assert.rejects(() => jwt.canActivate(contextFor(PlatformStaffController, 'listDocuments', undefined)), /Unauthorized|token/i);
   });
 
-  it('the public controllers expose no staff data and the tracking/OTP routes are the only open ones', () => {
+  it('the public controllers expose no staff data and the tracking routes are the only open ones', () => {
     assert.equal(Reflect.getMetadata(IS_PUBLIC_KEY, RegistrationIntakeController), true);
     assert.equal(Reflect.getMetadata(IS_PUBLIC_KEY, RegistrationDocumentFilesController), true);
     for (const method of Object.getOwnPropertyNames(RegistrationIntakeController.prototype).filter((name) => name !== 'constructor')) {
-      assert.ok(['requirements', 'sendOtp', 'verifyOtp', 'submit', 'tracking', 'supplement', 'cancel'].includes(method), method);
+      assert.ok(['requirements', 'submit', 'tracking', 'supplement', 'cancel'].includes(method), method);
     }
   });
 });

@@ -5,7 +5,7 @@ import { createCanvas } from '@napi-rs/canvas';
 import { Prisma } from '../dist/generated/prisma/client.js';
 import { RegistrationDocumentsService } from '../dist/modules/platform-admin/registration/registration-documents.service.js';
 import { RegistrationIntakeService, SUBMIT_RESPONSE } from '../dist/modules/platform-admin/registration/registration-intake.service.js';
-import { RegistrationOtpService } from '../dist/modules/platform-admin/registration/registration-otp.service.js';
+import { RegistrationIpLimitService } from '../dist/modules/platform-admin/registration/registration-ip-limit.service.js';
 import { CONSENT_VERSION } from '../dist/modules/platform-admin/registration/registration-rules.js';
 import { TurnstileService } from '../dist/modules/platform-admin/registration/turnstile.service.js';
 import { fakeConfig, fakeEmails, table } from './helpers/registration-fakes.mjs';
@@ -31,7 +31,7 @@ function setup() {
     for (const doc of data.documents?.create ?? []) await registrationDocument.create({ data: { ...doc, applicationId: row.id } });
     return row;
   };
-  const tickets = table();
+  const attempts = [];
   const outbox = table();
   const audits = table();
   const tx = {
@@ -39,8 +39,10 @@ function setup() {
     servicePlan: { findFirst: async ({ where }) => [paid, trial].find((plan) => plan.id === where.id && plan.isActive) ?? null },
     registrationApplication: applications,
     registrationDocument,
-    registrationEmailTicket: tickets,
-    registrationEmailOtp: table(),
+    registrationIpAttempt: {
+      count: async ({ where }) => attempts.filter((r) => r.ipAddress === where.ipAddress && r.kind === where.kind && r.createdAt > where.createdAt.gt).length,
+      create: async ({ data }) => { attempts.push({ ...data, createdAt: new Date() }); },
+    },
     emailOutbox: outbox,
     platformSupportAction: audits,
   };
@@ -48,22 +50,17 @@ function setup() {
   const emails = fakeEmails();
   const config = fakeConfig();
   const documents = new RegistrationDocumentsService(prisma, storage, config);
-  const otp = new RegistrationOtpService(prisma, emails, config, { hit: async () => {} });
-  const hits = [];
+  const hits = attempts;
   const cancelled = [];
   const service = new RegistrationIntakeService(
-    prisma, emails, config, documents, otp,
-    { hit: async (ip, kind) => { hits.push(kind); } },
+    prisma, emails, config, documents,
+    new RegistrationIpLimitService(prisma),
     new TurnstileService(config),
     { cancelRegistration: async (id, actor) => { cancelled.push([id, actor]); return { cancelled: true }; } },
   );
-  let ticketCounter = 0;
-  const ticketFor = (email) => {
-    const ticket = `ticket-${++ticketCounter}-`.padEnd(43, 't');
-    tickets.rows.push({ id: `t${ticketCounter}`, email, tokenHash: sha(ticket), expiresAt: new Date(Date.now() + 60_000), usedAt: null, createdAt: new Date() });
-    return ticket;
-  };
-  return { service, applications, registrationDocument, outbox, audits, files, hits, cancelled, emails, ticketFor, tickets };
+  // The hourly allowance is its own test; the other tests submit the same address more often than that.
+  const forgetEmailHits = () => { for (let i = hits.length - 1; i >= 0; i--) if (hits[i].kind === 'SUBMIT_EMAIL') hits.splice(i, 1); };
+  return { service, applications, registrationDocument, outbox, audits, files, hits, cancelled, emails, forgetEmailHits };
 }
 
 const image = async (type = 'png') => (type === 'png' ? createCanvas(8, 8).encode('png') : createCanvas(8, 8).encode('jpeg', 80));
@@ -71,18 +68,19 @@ async function evidence() {
   const file = async (name) => { const buffer = await image(); return [{ buffer, size: buffer.length, originalname: `${name}.png`, mimetype: 'image/png' }]; };
   return { BUSINESS_CERT: await file('gcn'), ID_FRONT: await file('front'), ID_BACK: await file('back') };
 }
-const form = (ticket, extra = {}) => ({
+const form = (extra = {}) => ({
   businessName: 'Quán Test', businessType: 'ENTERPRISE', taxCode: '0312 345-678', representativeName: 'Nguyễn Văn A', representativeEmail: 'owner@example.com',
-  representativePhone: '0901234567', requestedPlanId: paid.id, expectedBranchCount: 3, consent: true, consentVersion: CONSENT_VERSION, emailTicket: ticket, ...extra,
+  representativePhone: '0901234567', requestedPlanId: paid.id, expectedBranchCount: 3, consent: true, consentVersion: CONSENT_VERSION, ...extra,
 });
 const code = (error) => error.getResponse().code;
 
 describe('submitting an application', () => {
   it('stores the normalised application, three private documents and the consent, then queues the tracking email', async () => {
-    const { service, applications, registrationDocument, outbox, ticketFor, tickets, hits, files, audits } = setup();
-    const result = await service.submit(form(ticketFor('owner@example.com')), await evidence(), '4.4.4.4');
+    const { service, applications, registrationDocument, outbox, hits, files, audits } = setup();
+    const result = await service.submit(form(), await evidence(), '4.4.4.4');
     assert.deepEqual(result, SUBMIT_RESPONSE);
-    assert.deepEqual(hits, ['SUBMIT']);
+    assert.deepEqual(hits.map((h) => h.kind), ['SUBMIT', 'SUBMIT_EMAIL']);
+    assert.equal(hits.some((h) => h.ipAddress.includes('owner')), false, 'the email is only kept as a hash');
     const [app] = applications.rows;
     assert.equal(app.taxCode, '0312345678');
     assert.equal(app.taxCodeKey, '0312345678');
@@ -96,58 +94,53 @@ describe('submitting an application', () => {
     assert.deepEqual(registrationDocument.rows.map((row) => row.type).sort(), ['BUSINESS_CERT', 'ID_BACK', 'ID_FRONT']);
     assert.equal(files.size, 3);
     for (const row of registrationDocument.rows) assert.equal(row.storageKey.includes('gcn') || row.storageKey.includes('front'), false);
-    assert.equal(tickets.rows[0].usedAt instanceof Date, true, 'ticket is burned');
     assert.equal(outbox.rows.length, 1);
     assert.equal(outbox.rows[0].template, 'REGISTRATION_SUBMITTED');
     assert.equal(sha(outbox.rows[0].payload.setupTokenEncrypted.replace('sealed:', '')), app.trackingTokenHash, 'the emailed token matches the stored hash');
     assert.equal(audits.rows[0].actorType, 'APPLICANT');
   });
 
-  it('refuses a missing, reused, expired or foreign ticket and keeps no files', async () => {
-    const { service, applications, files, ticketFor, tickets } = setup();
-    await assert.rejects(async () => service.submit(form('x'.repeat(43)), await evidence()), (e) => code(e) === 'EMAIL_TICKET_INVALID');
-    const foreign = ticketFor('someone-else@example.com');
-    await assert.rejects(async () => service.submit(form(foreign), await evidence()), (e) => code(e) === 'EMAIL_TICKET_INVALID');
-    const ticket = ticketFor('owner@example.com');
-    await service.submit(form(ticket), await evidence());
-    await assert.rejects(async () => service.submit(form(ticket, { representativeEmail: 'owner@example.com' }), await evidence()), (e) => code(e) === 'EMAIL_TICKET_INVALID', 'one use only');
-    const expired = ticketFor('late@example.com');
-    tickets.rows.at(-1).expiresAt = new Date(Date.now() - 1);
-    await assert.rejects(async () => service.submit(form(expired, { representativeEmail: 'late@example.com' }), await evidence()), (e) => code(e) === 'EMAIL_TICKET_INVALID');
-    assert.equal(applications.rows.length, 1);
-    assert.equal(files.size, 3, 'only the one successful application keeps files');
+  it('allows 3 submissions per hour for one email, counts only valid ones, and does not affect other emails', async () => {
+    const { service, applications, files } = setup();
+    const all = await evidence();
+    await assert.rejects(async () => service.submit(form(), { ...all, ID_BACK: undefined }, '9.9.9.9'), (e) => code(e) === 'DOCUMENT_MISSING');
+    for (let i = 0; i < 3; i++) await service.submit(form(), await evidence(), `9.9.9.${i}`);
+    await assert.rejects(async () => service.submit(form(), await evidence(), '9.9.8.1'), (e) => code(e) === 'TOO_MANY_REQUESTS');
+    await service.submit(form({ representativeEmail: 'other@example.com' }), await evidence(), '9.9.8.2');
+    assert.equal(applications.rows.length, 2, 'one open application per email, plus the other email');
+    assert.equal(files.size, 6, 'the refused submission keeps no files');
   });
 
   it('requires all three documents and rejects bad files before anything is stored', async () => {
-    const { service, applications, files, ticketFor } = setup();
+    const { service, applications, files } = setup();
     const all = await evidence();
-    await assert.rejects(async () => service.submit(form(ticketFor('owner@example.com')), { ...all, ID_BACK: undefined }), (e) => code(e) === 'DOCUMENT_MISSING');
+    await assert.rejects(async () => service.submit(form(), { ...all, ID_BACK: undefined }), (e) => code(e) === 'DOCUMENT_MISSING');
     const text = Buffer.from('not an image');
-    await assert.rejects(async () => service.submit(form(ticketFor('owner@example.com')), { ...all, ID_BACK: [{ buffer: text, size: text.length }] }), (e) => code(e) === 'DOCUMENT_FORMAT');
+    await assert.rejects(async () => service.submit(form(), { ...all, ID_BACK: [{ buffer: text, size: text.length }] }), (e) => code(e) === 'DOCUMENT_FORMAT');
     assert.equal(applications.rows.length, 0);
     assert.equal(files.size, 0);
   });
 
   it('checks the tax code by business type', async () => {
-    const { service, applications, ticketFor } = setup();
-    await assert.rejects(async () => service.submit(form(ticketFor('owner@example.com'), { taxCode: '012345678901' }), await evidence()), (e) => code(e) === 'TAX_CODE_INVALID');
-    await service.submit(form(ticketFor('owner@example.com'), { businessType: 'HOUSEHOLD', taxCode: '012345678901' }), await evidence());
+    const { service, applications } = setup();
+    await assert.rejects(async () => service.submit(form({ taxCode: '012345678901' }), await evidence()), (e) => code(e) === 'TAX_CODE_INVALID');
+    await service.submit(form({ businessType: 'HOUSEHOLD', taxCode: '012345678901' }), await evidence());
     assert.equal(applications.rows[0].businessType, 'HOUSEHOLD');
     assert.equal(applications.rows[0].taxCodeKey, '012345678901');
   });
 
   it('only accepts a paid active plan and the current consent version', async () => {
-    const { service, ticketFor } = setup();
-    await assert.rejects(async () => service.submit(form(ticketFor('owner@example.com'), { requestedPlanId: trial.id }), await evidence()), (e) => code(e) === 'PLAN_INVALID');
-    await assert.rejects(async () => service.submit(form(ticketFor('owner@example.com'), { requestedPlanId: 'missing' }), await evidence()), (e) => code(e) === 'PLAN_INVALID');
-    await assert.rejects(async () => service.submit(form(ticketFor('owner@example.com'), { consentVersion: 'old' }), await evidence()), (e) => code(e) === 'CONSENT_VERSION_MISMATCH');
+    const { service } = setup();
+    await assert.rejects(async () => service.submit(form({ requestedPlanId: trial.id }), await evidence()), (e) => code(e) === 'PLAN_INVALID');
+    await assert.rejects(async () => service.submit(form({ requestedPlanId: 'missing' }), await evidence()), (e) => code(e) === 'PLAN_INVALID');
+    await assert.rejects(async () => service.submit(form({ consentVersion: 'old' }), await evidence()), (e) => code(e) === 'CONSENT_VERSION_MISMATCH');
   });
 
   it('answers a repeat submission for an open application exactly like a new one, rotating the tracking link and keeping no new files', async () => {
-    const { service, applications, outbox, files, ticketFor } = setup();
-    const first = await service.submit(form(ticketFor('owner@example.com')), await evidence());
+    const { service, applications, outbox, files, forgetEmailHits } = setup();
+    const first = await service.submit(form(), await evidence());
     const firstHash = applications.rows[0].trackingTokenHash;
-    const second = await service.submit(form(ticketFor('owner@example.com'), { businessName: 'Another name' }), await evidence());
+    const second = await service.submit(form({ businessName: 'Another name' }), await evidence());
     assert.deepEqual(second, first);
     assert.equal(applications.rows.length, 1, 'no second application');
     assert.equal(applications.rows[0].businessName, 'Quán Test');
@@ -156,18 +149,20 @@ describe('submitting an application', () => {
     assert.equal(outbox.rows.length, 2);
     assert.equal(files.size, 3, 'the repeat upload was not kept');
     for (const status of ['NEEDS_INFO', 'APPROVED']) {
+      forgetEmailHits();
       applications.rows[0].status = status;
-      assert.deepEqual(await service.submit(form(ticketFor('owner@example.com')), await evidence()), first);
+      assert.deepEqual(await service.submit(form(), await evidence()), first);
       assert.equal(applications.rows.length, 1);
     }
   });
 
   it('lets the same email apply again once the previous application is closed', async () => {
-    const { service, applications, ticketFor } = setup();
-    await service.submit(form(ticketFor('owner@example.com')), await evidence());
+    const { service, applications, forgetEmailHits } = setup();
+    await service.submit(form(), await evidence());
     for (const status of ['REJECTED', 'CANCELLED', 'EXPIRED']) {
+      forgetEmailHits();
       applications.rows.at(-1).status = status;
-      await service.submit(form(ticketFor('owner@example.com')), await evidence());
+      await service.submit(form(), await evidence());
     }
     assert.equal(applications.rows.length, 4);
   });
@@ -176,7 +171,7 @@ describe('submitting an application', () => {
 describe('applicant tracking link', () => {
   async function submitted() {
     const ctx = setup();
-    await ctx.service.submit(form(ctx.ticketFor('owner@example.com')), await evidence());
+    await ctx.service.submit(form(), await evidence());
     const token = ctx.emails && ctx.outbox.rows[0].payload.setupTokenEncrypted.replace('sealed:', '');
     return { ...ctx, token, app: ctx.applications.rows[0] };
   }

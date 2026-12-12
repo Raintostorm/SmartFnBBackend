@@ -6,9 +6,7 @@ import type { Request, Response } from 'express';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { RegistrationDocumentsService, type UploadedFileLike } from './registration-documents.service.js';
 import { RegistrationIntakeService } from './registration-intake.service.js';
-import { RegistrationOtpService } from './registration-otp.service.js';
-import { TurnstileService } from './turnstile.service.js';
-import { SendRegistrationOtpDto, SubmitRegistrationDto, TrackingTokenDto, VerifyRegistrationOtpDto } from './registration.dto.js';
+import { SubmitRegistrationDto, TrackingTokenDto } from './registration.dto.js';
 import { DOCUMENT_TYPES, MAX_DOCUMENT_BYTES } from './registration-rules.js';
 
 const uploadFields = FileFieldsInterceptor(
@@ -19,36 +17,19 @@ const uploadFields = FileFieldsInterceptor(
 
 type Files = Record<string, UploadedFileLike[] | undefined>;
 
-/** Public (no login) registration endpoints: requirements, email OTP, submit, applicant tracking link. */
+/** Public (no login) registration endpoints: requirements, submit, applicant tracking link. */
 @ApiTags('Business registration')
 @Public()
 @Controller('registration-applications')
 export class RegistrationIntakeController {
   constructor(
     private readonly intake: RegistrationIntakeService,
-    private readonly otp: RegistrationOtpService,
-    private readonly turnstile: TurnstileService,
   ) {}
 
   @Get('requirements')
   @ApiOperation({ summary: 'Form rules: consent version, limits, accepted file formats' })
   requirements() {
     return this.intake.requirements();
-  }
-
-  @Post('otp/send')
-  @HttpCode(200)
-  @ApiOperation({ summary: 'Email a 6-digit code. The response is the same whatever happened.' })
-  async sendOtp(@Body() dto: SendRegistrationOtpDto, @Req() request: Request) {
-    await this.turnstile.verify(dto.turnstileToken, request.ip);
-    return this.otp.sendOtp(dto.email, request.ip);
-  }
-
-  @Post('otp/verify')
-  @HttpCode(200)
-  @ApiOperation({ summary: 'Exchange the code for a one-use verification ticket (valid 30 minutes)' })
-  verifyOtp(@Body() dto: VerifyRegistrationOtpDto, @Req() request: Request) {
-    return this.otp.verifyOtp(dto.email, dto.code, request.ip);
   }
 
   @Post()

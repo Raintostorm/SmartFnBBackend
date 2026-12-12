@@ -6,7 +6,6 @@ import { EmailOutboxService } from '../../email/email-outbox.service.js';
 import { PlatformAdminService } from '../platform-admin.service.js';
 import { RegistrationDocumentsService, type StoredDocument, type UploadedFileLike } from './registration-documents.service.js';
 import { RegistrationIpLimitService } from './registration-ip-limit.service.js';
-import { RegistrationOtpService } from './registration-otp.service.js';
 import type { SubmitRegistrationDto } from './registration.dto.js';
 import {
   CONSENT_VERSION,
@@ -37,7 +36,6 @@ export class RegistrationIntakeService {
     private readonly emails: EmailOutboxService,
     private readonly config: ConfigService,
     private readonly documents: RegistrationDocumentsService,
-    private readonly otp: RegistrationOtpService,
     private readonly ipLimit: RegistrationIpLimitService,
     private readonly turnstile: TurnstileService,
     private readonly platform: PlatformAdminService,
@@ -55,7 +53,6 @@ export class RegistrationIntakeService {
         formats: ['image/jpeg', 'image/png', 'application/pdf'],
         maxBytes: MAX_DOCUMENT_BYTES,
       },
-      otp: { length: 6, expiresInSeconds: 600, resendAfterSeconds: 60 },
     };
   }
 
@@ -76,6 +73,8 @@ export class RegistrationIntakeService {
     const email = normalizeEmail(dto.representativeEmail);
     // Files are checked before anything is stored, whether or not this email already has an application (same behaviour either way).
     const prepared = await this.documents.prepareAll(this.documents.pickFiles(files, DOCUMENT_TYPES));
+    // BR-117: counted only once the submission is otherwise acceptable, so fixing a typo does not use up the allowance.
+    await this.ipLimit.hitEmail(email);
 
     const openBefore = await this.prisma.registrationApplication.findFirst({ where: { representativeEmail: email, status: { in: [...OPEN_STATUSES] } }, select: { id: true } });
     const stored = openBefore ? [] : await this.documents.store(prepared);
@@ -86,16 +85,13 @@ export class RegistrationIntakeService {
     try {
       emailId = await this.prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`reg-email:${email}`}))`;
-        if (!(await this.otp.consumeTicket(tx, email, dto.emailTicket))) {
-          throw new BadRequestException(apiError('EMAIL_TICKET_INVALID', 'Phiên xác minh email không hợp lệ hoặc đã hết hạn. Vui lòng xác minh lại email.'));
-        }
         const open = await tx.registrationApplication.findFirst({ where: { representativeEmail: email, status: { in: [...OPEN_STATUSES] } }, select: { id: true } });
         if (open) {
           // A repeat submission only re-sends the tracking link to that mailbox (the old link stops working).
           await tx.registrationApplication.update({ where: { id: open.id }, data: { trackingTokenHash: hashToken(trackingToken) } });
           return this.queueSubmittedEmail(tx, open.id, trackingToken);
         }
-        // The earlier application closed between the pre-check and now: nothing was stored. The ticket is not consumed (rollback).
+        // The earlier application closed between the pre-check and now: nothing was stored. 
         if (!stored.length) throw new ConflictException(apiError('SUBMIT_CONFLICT', 'Không thể gửi hồ sơ lúc này. Vui lòng thử lại.'));
         filesUsed = true;
         const application = await tx.registrationApplication.create({

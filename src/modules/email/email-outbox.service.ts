@@ -107,8 +107,6 @@ export class EmailOutboxService {
     const body =
       message.template === 'REGISTRATION_ACTIVATION'
         ? this.activationHtml(payload, setupUrl, hasLogo)
-        : message.template === 'REGISTRATION_OTP'
-        ? this.otpHtml(payload, this.readSetupToken(payload) ?? '', hasLogo)
         : message.template === 'REGISTRATION_SUBMITTED'
         ? this.registrationSubmittedHtml(payload, setupUrl, hasLogo)
         : message.template === 'REGISTRATION_NEEDS_INFO'
@@ -292,20 +290,6 @@ export class EmailOutboxService {
       cta: { label: 'Kích hoạt doanh nghiệp', url: activationUrl },
       showFallbackLink: true,
       footnotes: ['Liên kết kích hoạt chỉ dùng được một lần. Nếu liên kết hết hạn, vui lòng liên hệ bộ phận hỗ trợ để được cấp lại.'],
-    });
-  }
-
-  private otpHtml(payload: SetupPayload, code: string, hasLogo: boolean): string {
-    const codeHtml = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 22px"><tr><td align="center" style="padding:22px 16px;border:1px solid #e4e4e7;border-radius:10px;background:#fafafa"><div style="font-family:${EMAIL_FONT};font-size:34px;font-weight:700;letter-spacing:8px;color:#1A1D21">${escapeHtml(code)}</div></td></tr></table>`;
-    return renderEmailLayout({
-      hasLogo,
-      preheader: 'Mã xác minh email để nộp hồ sơ đăng ký Smart F&B.',
-      eyebrow: 'Đăng ký doanh nghiệp',
-      title: 'Mã xác minh email',
-      greeting: 'Xin chào,',
-      paragraphs: ['Dùng mã dưới đây để xác minh email trước khi nộp hồ sơ đăng ký Smart F&B. Mã có hiệu lực trong 10 phút.'],
-      extraHtml: codeHtml,
-      footnotes: ['Nếu bạn không yêu cầu mã này, hãy bỏ qua email. Không chia sẻ mã cho bất kỳ ai.'],
     });
   }
 

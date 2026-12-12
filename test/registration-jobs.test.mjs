@@ -18,13 +18,14 @@ function setup({ apps = [], docs = [], mails = [], config = {} } = {}) {
     const closed = new Set(applications.rows.filter((a) => where.application.status.in.includes(a.status) && a.closedAt && a.closedAt <= cutoff).map((a) => a.id));
     return (await originalFindMany({ where: { deletedAt: where.deletedAt }, take: undefined })).filter((d) => closed.has(d.applicationId)).slice(0, take);
   };
-  const tx = { $executeRaw: async () => 1, registrationApplication: applications, platformSupportAction, emailOutbox };
+  const legacy = { deleteMany: async () => ({ count: 0 }) };
+  const tx = { $executeRaw: async () => 1, registrationEmailOtp: legacy, registrationEmailTicket: legacy, registrationApplication: applications, platformSupportAction, emailOutbox };
   const prisma = { ...tx, registrationDocument, $transaction: async (work) => work(tx) };
   const stored = new Map(docs.map((d) => [d.storageKey, true]));
   const storage = { deletePrivate: async (key) => { stored.delete(key); } };
   const emails = fakeEmails();
   const documents = new RegistrationDocumentsService(prisma, storage, fakeConfig());
-  const worker = new RegistrationMaintenanceWorker(prisma, fakeConfig(config), emails, documents, { purgeExpired: async () => {} }, { purgeOld: async () => 0 });
+  const worker = new RegistrationMaintenanceWorker(prisma, fakeConfig(config), emails, documents, { purgeOld: async () => 0 });
   return { worker, applications, registrationDocument, emailOutbox, platformSupportAction, stored, emails };
 }
 
@@ -102,7 +103,7 @@ describe('registration email retry', () => {
       mails: [
         mail('activation', 'REGISTRATION_ACTIVATION'),
         mail('owner', 'OWNER_ACCOUNT_CREATED', { status: 'PENDING', attempts: 0, updatedAt: new Date(Date.now() - 3 * 60_000) }),
-        mail('otp', 'REGISTRATION_OTP'),
+        mail('legacy-otp', 'REGISTRATION_OTP'),
         mail('exhausted', 'REGISTRATION_SUBMITTED', { attempts: 5 }),
         mail('too-soon', 'REGISTRATION_NEEDS_INFO', { attempts: 2, updatedAt: new Date(Date.now() - 60_000) }),
         mail('sent', 'REGISTRATION_CANCELLED', { status: 'SENT' }),
