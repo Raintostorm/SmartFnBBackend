@@ -1,0 +1,709 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  CashDrawerMovementStatus,
+  CashDrawerMovementType,
+  CashDrawerReason,
+  CashDrawerResolution,
+  CashDrawerVarianceStatus,
+  CashLedgerDirection,
+  PaymentMethod,
+  Prisma,
+  type CashDrawer,
+  type CashDrawerCount,
+} from '../../generated/prisma/client.js';
+import { PrismaService } from '../../database/prisma.service.js';
+import { AppRole } from '../auth/app-role.enum.js';
+import type { AuthenticatedUser } from '../auth/auth.interfaces.js';
+import type {
+  CashierDrawerMovementDto,
+  CloseDrawerCountDto,
+  CreateDrawerMovementDto,
+  DrawerCountDto,
+  ExplainDrawerCountDto,
+  InitDrawerDto,
+  ReceiveHandoverDto,
+  ResolveDrawerCountDto,
+  ReviewDrawerMovementDto,
+  UpdateDrawerDto,
+} from './cash-drawer.dto.js';
+import {
+  CASH_DRAWER_POLICY,
+  denominationTotal,
+  drawerTotals,
+  needsRecount,
+  varianceStatusFor,
+  type CashDrawerPolicy,
+} from './cash-drawer.policy.js';
+
+type Db = PrismaService | Prisma.TransactionClient;
+type Actor = { branchId: string; employeeId: string; role: AppRole };
+
+/** Lý do thu ngân được chọn; SAFE_DROP (rút cất két sắt) chỉ Store Manager làm. */
+const CASHIER_REASONS: Record<CashDrawerMovementType, CashDrawerReason[]> = {
+  CASH_IN: [CashDrawerReason.CHANGE_FLOAT, CashDrawerReason.BACKFILL, CashDrawerReason.OTHER],
+  CASH_OUT: [CashDrawerReason.OPERATING, CashDrawerReason.BACKFILL, CashDrawerReason.OTHER],
+};
+const MANAGER_REASONS: Record<CashDrawerMovementType, CashDrawerReason[]> = {
+  CASH_IN: [CashDrawerReason.CHANGE_FLOAT, CashDrawerReason.BACKFILL, CashDrawerReason.OTHER],
+  CASH_OUT: [
+    CashDrawerReason.SAFE_DROP,
+    CashDrawerReason.OPERATING,
+    CashDrawerReason.BACKFILL,
+    CashDrawerReason.OTHER,
+  ],
+};
+
+export interface DrawerActivity {
+  id: string;
+  kind: 'SALE' | 'REFUND' | 'CASH_IN' | 'CASH_OUT';
+  amount: Prisma.Decimal;
+  at: Date;
+  actorName: string | null;
+  orderCode: string | null;
+  callNumber: number | null;
+  reason: CashDrawerReason | null;
+  note: string | null;
+  status: CashDrawerMovementStatus;
+}
+
+interface PendingAttempt {
+  amount: number;
+  denominations: Record<string, number> | null;
+  at: string;
+  employeeId: string;
+}
+
+@Injectable()
+export class CashDrawerService {
+  /** Tách thành thuộc tính để test thay được chính sách. */
+  policy: CashDrawerPolicy = CASH_DRAWER_POLICY;
+
+  constructor(private readonly prisma: PrismaService) {}
+
+  // ───────────── Thu ngân ─────────────
+
+  async cashierView(user: AuthenticatedUser, stationId: string) {
+    const actor = this.cashierActor(user);
+    const station = await this.station(this.prisma, actor.branchId, stationId);
+    const drawer = await this.prisma.cashDrawer.findUnique({ where: { stationId } });
+    const blind = this.policy.blindCount;
+    if (!drawer)
+      return { station, initialized: false as const, policy: this.policy, blindCount: blind };
+    const now = new Date();
+    const period = await this.period(this.prisma, drawer, now);
+    const pending = await this.pendingMovements(this.prisma, { stationId });
+    const [counts, openCount] = await Promise.all([
+      this.prisma.cashDrawerCount.findMany({
+        where: { stationId },
+        orderBy: { countedAt: 'desc' },
+        take: 10,
+      }),
+      this.prisma.cashDrawerCount.findFirst({
+        where: { stationId, closedAt: null },
+        orderBy: { countedAt: 'desc' },
+      }),
+    ]);
+    const names = await this.names([
+      ...counts.flatMap((count) => [count.countedByEmployeeId, count.handoverReceivedById]),
+    ]);
+    return {
+      station,
+      initialized: true as const,
+      policy: this.policy,
+      blindCount: blind,
+      periodStartedAt: drawer.periodStartedAt,
+      openingAmount: drawer.openingAmount,
+      defaultKeep: drawer.defaultKeep,
+      // Đếm mù: thu ngân không thấy số dự kiến và các tổng trước khi chốt két.
+      expected: blind ? null : period.totals.expected,
+      totals: blind ? null : period.totals,
+      activityCount: period.activities.length,
+      activities: [...pending, ...period.activities],
+      recountPending: drawer.pendingAttempt !== null,
+      openCount: openCount ? this.countView(openCount, names) : null,
+      counts: counts.map((count) => this.countView(count, names)),
+    };
+  }
+
+  async cashierMovement(user: AuthenticatedUser, dto: CashierDrawerMovementDto) {
+    const actor = this.cashierActor(user);
+    if (!CASHIER_REASONS[dto.type].includes(dto.reason))
+      throw new BadRequestException('This reason is not available for this cash movement');
+    return this.prisma.$transaction(async (tx) => {
+      await this.station(tx, actor.branchId, dto.stationId);
+      await this.lockDrawer(tx, dto.stationId);
+      const needsApproval =
+        dto.type === CashDrawerMovementType.CASH_OUT && dto.amount > this.policy.cashierSpendLimit;
+      const now = new Date();
+      const movement = await tx.cashDrawerMovement.create({
+        data: {
+          branchId: actor.branchId,
+          stationId: dto.stationId,
+          type: dto.type,
+          reason: dto.reason,
+          amount: new Prisma.Decimal(dto.amount),
+          note: dto.note,
+          status: needsApproval
+            ? CashDrawerMovementStatus.PENDING
+            : CashDrawerMovementStatus.APPROVED,
+          requestedByEmployeeId: actor.employeeId,
+          requestedByRole: actor.role,
+          effectiveAt: needsApproval ? null : now,
+        },
+      });
+      return { movement, needsApproval };
+    });
+  }
+
+  /**
+   * Chốt két, bước đếm. Lần đầu lệch quá ngưỡng thì giữ lại lần đếm và báo đếm lại;
+   * lần thứ hai (hoặc lần đầu khớp) tạo lần chốt và mở kỳ mới ngay tại thời điểm đếm.
+   */
+  async cashierCount(user: AuthenticatedUser, dto: DrawerCountDto) {
+    const actor = this.cashierActor(user);
+    const denominations = dto.denominations ?? null;
+    if (denominations) {
+      const total = denominationTotal(denominations);
+      if (total === null) throw new BadRequestException('Invalid denominations');
+      if (total !== dto.amount)
+        throw new BadRequestException('Denominations do not add up to the amount');
+    }
+    return this.prisma.$transaction(async (tx) => {
+      await this.station(tx, actor.branchId, dto.stationId);
+      const drawer = await this.lockDrawer(tx, dto.stationId);
+      const open = await tx.cashDrawerCount.findFirst({
+        where: { stationId: dto.stationId, closedAt: null },
+      });
+      if (open) throw new ConflictException('Finish the previous drawer count first');
+      const now = new Date();
+      const { totals } = await this.period(tx, drawer, now);
+      const pending = drawer.pendingAttempt as PendingAttempt | null;
+      const attempt: PendingAttempt = {
+        amount: dto.amount,
+        denominations,
+        at: now.toISOString(),
+        employeeId: actor.employeeId,
+      };
+      if (needsRecount(dto.amount, totals.expected, pending !== null, this.policy)) {
+        await tx.cashDrawer.update({
+          where: { id: drawer.id },
+          data: { pendingAttempt: attempt as unknown as Prisma.InputJsonValue },
+        });
+        return { result: 'RECOUNT_REQUIRED' as const };
+      }
+      const attempts = pending
+        ? [
+            { attempt: 1, ...pending },
+            { attempt: 2, ...attempt },
+          ]
+        : [{ attempt: 1, ...attempt }];
+      const counted = new Prisma.Decimal(dto.amount);
+      const variance = counted.sub(totals.expected);
+      const count = await tx.cashDrawerCount.create({
+        data: {
+          branchId: actor.branchId,
+          stationId: dto.stationId,
+          periodStartedAt: drawer.periodStartedAt,
+          countedAt: now,
+          openingAmount: drawer.openingAmount,
+          expectedAmount: totals.expected,
+          countedAmount: counted,
+          variance,
+          attempts: attempts as unknown as Prisma.InputJsonValue,
+          blindCount: this.policy.blindCount,
+          countedByEmployeeId: actor.employeeId,
+          countedByRole: actor.role,
+          varianceStatus: varianceStatusFor(variance, this.policy),
+        },
+      });
+      // Tiền vẫn nằm nguyên trong két cho tới khi thu ngân chọn số để lại.
+      await tx.cashDrawer.update({
+        where: { id: drawer.id },
+        data: { periodStartedAt: now, openingAmount: counted, pendingAttempt: Prisma.DbNull },
+      });
+      const names = await this.names([actor.employeeId], tx);
+      return { result: 'COUNTED' as const, count: this.countView(count, names) };
+    });
+  }
+
+  /** Chốt két, bước để lại: số còn lại là tiền nộp về cho Store Manager. */
+  async cashierCloseCount(user: AuthenticatedUser, countId: string, dto: CloseDrawerCountDto) {
+    const actor = this.cashierActor(user);
+    return this.prisma.$transaction(async (tx) => {
+      const count = await this.findCount(tx, actor.branchId, countId);
+      const drawer = await this.lockDrawer(tx, count.stationId);
+      if (count.closedAt) throw new ConflictException('This drawer count is already closed');
+      const kept = new Prisma.Decimal(dto.keptAmount);
+      if (kept.gt(count.countedAmount))
+        throw new BadRequestException('Kept amount cannot exceed the counted amount');
+      const explanation = dto.explanation?.trim() || null;
+      const updated = await tx.cashDrawerCount.update({
+        where: { id: count.id },
+        data: {
+          keptAmount: kept,
+          handoverAmount: count.countedAmount.sub(kept),
+          closedAt: new Date(),
+          ...(explanation
+            ? {
+                explanation,
+                explainedAt: new Date(),
+                varianceStatus:
+                  count.varianceStatus === CashDrawerVarianceStatus.NEEDS_EXPLANATION
+                    ? CashDrawerVarianceStatus.EXPLAINED
+                    : count.varianceStatus,
+              }
+            : {}),
+        },
+      });
+      // Kỳ mới bắt đầu từ lúc đếm; đầu kỳ là số để lại (tiền nộp về đã rời két).
+      if (drawer.periodStartedAt.getTime() === count.countedAt.getTime())
+        await tx.cashDrawer.update({ where: { id: drawer.id }, data: { openingAmount: kept } });
+      const names = await this.names([updated.countedByEmployeeId], tx);
+      return this.countView(updated, names);
+    });
+  }
+
+  async cashierExplain(user: AuthenticatedUser, countId: string, dto: ExplainDrawerCountDto) {
+    const actor = this.cashierActor(user);
+    const count = await this.findCount(this.prisma, actor.branchId, countId);
+    if (
+      count.varianceStatus === CashDrawerVarianceStatus.OK ||
+      count.varianceStatus === CashDrawerVarianceStatus.RESOLVED
+    )
+      throw new ConflictException('This drawer count does not need an explanation');
+    const updated = await this.prisma.cashDrawerCount.update({
+      where: { id: count.id },
+      data: {
+        explanation: dto.explanation,
+        explainedAt: new Date(),
+        varianceStatus: CashDrawerVarianceStatus.EXPLAINED,
+      },
+    });
+    const names = await this.names([updated.countedByEmployeeId]);
+    return this.countView(updated, names);
+  }
+
+  // ───────────── Store Manager ─────────────
+
+  async managerOverview(user: AuthenticatedUser) {
+    const actor = this.managerActor(user);
+    const stations = await this.prisma.posStation.findMany({
+      where: { branchId: actor.branchId, status: 'ACTIVE' },
+      orderBy: { name: 'asc' },
+      select: { id: true, name: true, cashDrawer: true },
+    });
+    const now = new Date();
+    const drawers = await Promise.all(
+      stations.map(async (station) => {
+        if (!station.cashDrawer)
+          return { station: { id: station.id, name: station.name }, initialized: false as const };
+        const period = await this.period(this.prisma, station.cashDrawer, now);
+        return {
+          station: { id: station.id, name: station.name },
+          initialized: true as const,
+          periodStartedAt: station.cashDrawer.periodStartedAt,
+          openingAmount: station.cashDrawer.openingAmount,
+          defaultKeep: station.cashDrawer.defaultKeep,
+          totals: period.totals,
+          activityCount: period.activities.length,
+          recountPending: station.cashDrawer.pendingAttempt !== null,
+        };
+      }),
+    );
+    const counts = await this.prisma.cashDrawerCount.findMany({
+      where: { branchId: actor.branchId },
+      orderBy: { countedAt: 'desc' },
+      take: 100,
+      include: { station: { select: { name: true } } },
+    });
+    const requests = await this.pendingMovements(this.prisma, { branchId: actor.branchId });
+    const names = await this.names(
+      counts.flatMap((count) => [
+        count.countedByEmployeeId,
+        count.handoverReceivedById,
+        count.resolvedById,
+      ]),
+    );
+    return {
+      policy: this.policy,
+      drawers,
+      counts: counts.map((count) => ({
+        ...this.countView(count, names),
+        stationName: count.station.name,
+        countedBySelf: count.countedByEmployeeId === actor.employeeId,
+      })),
+      requests,
+    };
+  }
+
+  async managerActivities(user: AuthenticatedUser, stationId: string) {
+    const actor = this.managerActor(user);
+    await this.station(this.prisma, actor.branchId, stationId);
+    const drawer = await this.prisma.cashDrawer.findUnique({ where: { stationId } });
+    if (!drawer) throw new NotFoundException('This counter has no cash drawer yet');
+    const period = await this.period(this.prisma, drawer, new Date());
+    return {
+      periodStartedAt: drawer.periodStartedAt,
+      openingAmount: drawer.openingAmount,
+      ...period,
+    };
+  }
+
+  async managerInit(user: AuthenticatedUser, stationId: string, dto: InitDrawerDto) {
+    const actor = this.managerActor(user);
+    await this.station(this.prisma, actor.branchId, stationId);
+    const existing = await this.prisma.cashDrawer.findUnique({ where: { stationId } });
+    if (existing) throw new ConflictException('This counter already has a cash drawer');
+    return this.prisma.cashDrawer.create({
+      data: {
+        branchId: actor.branchId,
+        stationId,
+        openingAmount: new Prisma.Decimal(dto.openingAmount),
+        periodStartedAt: new Date(),
+        defaultKeep: new Prisma.Decimal(dto.defaultKeep ?? this.policy.defaultKeep),
+        initializedById: actor.employeeId,
+      },
+    });
+  }
+
+  async managerUpdate(user: AuthenticatedUser, stationId: string, dto: UpdateDrawerDto) {
+    const actor = this.managerActor(user);
+    await this.station(this.prisma, actor.branchId, stationId);
+    const drawer = await this.prisma.cashDrawer.findUnique({ where: { stationId } });
+    if (!drawer) throw new NotFoundException('This counter has no cash drawer yet');
+    return this.prisma.cashDrawer.update({
+      where: { id: drawer.id },
+      data: { defaultKeep: new Prisma.Decimal(dto.defaultKeep) },
+    });
+  }
+
+  /** Nạp tiền lẻ hoặc rút cất két sắt: Store Manager làm thì có hiệu lực ngay. */
+  async managerMovement(user: AuthenticatedUser, stationId: string, dto: CreateDrawerMovementDto) {
+    const actor = this.managerActor(user);
+    if (!MANAGER_REASONS[dto.type].includes(dto.reason))
+      throw new BadRequestException('This reason is not available for this cash movement');
+    return this.prisma.$transaction(async (tx) => {
+      await this.station(tx, actor.branchId, stationId);
+      const drawer = await this.lockDrawer(tx, stationId);
+      const now = new Date();
+      if (dto.type === CashDrawerMovementType.CASH_OUT) {
+        const { totals } = await this.period(tx, drawer, now);
+        if (totals.expected.lt(dto.amount))
+          throw new BadRequestException(
+            'Cannot take out more than the expected cash in the drawer',
+          );
+      }
+      return tx.cashDrawerMovement.create({
+        data: {
+          branchId: actor.branchId,
+          stationId,
+          type: dto.type,
+          reason: dto.reason,
+          amount: new Prisma.Decimal(dto.amount),
+          note: dto.note,
+          status: CashDrawerMovementStatus.APPROVED,
+          requestedByEmployeeId: actor.employeeId,
+          requestedByRole: actor.role,
+          reviewedByEmployeeId: actor.employeeId,
+          reviewedAt: now,
+          effectiveAt: now,
+        },
+      });
+    });
+  }
+
+  async managerReviewMovement(
+    user: AuthenticatedUser,
+    movementId: string,
+    dto: ReviewDrawerMovementDto,
+  ) {
+    const actor = this.managerActor(user);
+    return this.prisma.$transaction(async (tx) => {
+      const movement = await tx.cashDrawerMovement.findFirst({
+        where: { id: movementId, branchId: actor.branchId },
+      });
+      if (!movement) throw new NotFoundException('Cash movement not found in your branch');
+      await this.lockDrawer(tx, movement.stationId);
+      if (movement.status !== CashDrawerMovementStatus.PENDING)
+        throw new ConflictException('This request has already been reviewed');
+      if (!dto.approve && !dto.note?.trim())
+        throw new BadRequestException('A note is required to reject');
+      const now = new Date();
+      return tx.cashDrawerMovement.update({
+        where: { id: movement.id },
+        data: {
+          status: dto.approve
+            ? CashDrawerMovementStatus.APPROVED
+            : CashDrawerMovementStatus.REJECTED,
+          reviewedByEmployeeId: actor.employeeId,
+          reviewNote: dto.note?.trim() || null,
+          reviewedAt: now,
+          effectiveAt: dto.approve ? now : null,
+        },
+      });
+    });
+  }
+
+  /** Store Manager đếm lại tiền nộp về; lệch thì ghi nhận là lệch khi bàn giao, tách khỏi lệch két. */
+  async managerReceiveHandover(user: AuthenticatedUser, countId: string, dto: ReceiveHandoverDto) {
+    const actor = this.managerActor(user);
+    const count = await this.findCount(this.prisma, actor.branchId, countId);
+    if (!count.closedAt || count.handoverAmount === null)
+      throw new ConflictException('The cashier has not finished this drawer count');
+    if (count.handoverAmount.lte(0))
+      throw new ConflictException('Nothing was handed over in this drawer count');
+    if (count.handoverReceivedAt) throw new ConflictException('This handover was already received');
+    const updated = await this.prisma.cashDrawerCount.update({
+      where: { id: count.id },
+      data: {
+        handoverReceivedAmount: new Prisma.Decimal(dto.receivedAmount),
+        handoverReceivedAt: new Date(),
+        handoverReceivedById: actor.employeeId,
+      },
+    });
+    const names = await this.names([updated.countedByEmployeeId, updated.handoverReceivedById]);
+    return this.countView(updated, names);
+  }
+
+  /** Người tự đứng quầy không tự duyệt chênh lệch của mình: lần chốt đó chuyển lên Brand Manager. */
+  async managerResolve(user: AuthenticatedUser, countId: string, dto: ResolveDrawerCountDto) {
+    const actor = this.managerActor(user);
+    const count = await this.findCount(this.prisma, actor.branchId, countId);
+    if (count.countedByEmployeeId === actor.employeeId)
+      throw new ForbiddenException(
+        'You counted this drawer yourself; the Brand Manager must resolve it',
+      );
+    if (
+      count.varianceStatus !== CashDrawerVarianceStatus.NEEDS_EXPLANATION &&
+      count.varianceStatus !== CashDrawerVarianceStatus.EXPLAINED
+    )
+      throw new ConflictException('This drawer count has no open variance');
+    const updated = await this.prisma.cashDrawerCount.update({
+      where: { id: count.id },
+      data: {
+        varianceStatus: CashDrawerVarianceStatus.RESOLVED,
+        resolution: dto.resolution as CashDrawerResolution,
+        resolutionNote: dto.note,
+        resolvedAt: new Date(),
+        resolvedById: actor.employeeId,
+      },
+    });
+    const names = await this.names([
+      updated.countedByEmployeeId,
+      updated.handoverReceivedById,
+      updated.resolvedById,
+    ]);
+    return this.countView(updated, names);
+  }
+
+  // ───────────── Nội bộ ─────────────
+
+  /** Giao dịch tiền mặt của kỳ hiện tại: [đầu kỳ, until). */
+  async period(
+    db: Db,
+    drawer: Pick<CashDrawer, 'stationId' | 'openingAmount' | 'periodStartedAt'>,
+    until: Date,
+  ) {
+    const window = { gte: drawer.periodStartedAt, lt: until };
+    const [ledger, movements] = await Promise.all([
+      db.cashLedgerEntry.findMany({
+        where: {
+          stationId: drawer.stationId,
+          paymentMethod: PaymentMethod.CASH,
+          occurredAt: window,
+        },
+        orderBy: { occurredAt: 'desc' },
+        include: {
+          order: { select: { orderCode: true, callNumber: true } },
+          payment: { select: { processedById: true } },
+          refund: { select: { completedByEmployeeId: true } },
+        },
+      }),
+      db.cashDrawerMovement.findMany({
+        where: {
+          stationId: drawer.stationId,
+          status: CashDrawerMovementStatus.APPROVED,
+          effectiveAt: window,
+        },
+        orderBy: { effectiveAt: 'desc' },
+      }),
+    ]);
+    const sales = ledger.filter((entry) => entry.direction === CashLedgerDirection.INFLOW);
+    const refunds = ledger.filter((entry) => entry.direction === CashLedgerDirection.OUTFLOW);
+    const totals = drawerTotals({
+      opening: drawer.openingAmount,
+      cashSales: sales.map((entry) => entry.amount),
+      cashRefunds: refunds.map((entry) => entry.amount),
+      cashIn: movements
+        .filter((m) => m.type === CashDrawerMovementType.CASH_IN)
+        .map((m) => m.amount),
+      cashOut: movements
+        .filter((m) => m.type === CashDrawerMovementType.CASH_OUT)
+        .map((m) => m.amount),
+    });
+    const names = await this.names(
+      [
+        ...ledger.map(
+          (entry) => entry.payment?.processedById ?? entry.refund?.completedByEmployeeId ?? null,
+        ),
+        ...movements.map((m) => m.requestedByEmployeeId),
+      ],
+      db,
+    );
+    const activities: DrawerActivity[] = [
+      ...ledger.map((entry) => {
+        const actorId =
+          entry.direction === CashLedgerDirection.INFLOW
+            ? entry.payment?.processedById
+            : entry.refund?.completedByEmployeeId;
+        return {
+          id: entry.id,
+          kind:
+            entry.direction === CashLedgerDirection.INFLOW
+              ? ('SALE' as const)
+              : ('REFUND' as const),
+          amount: entry.amount,
+          at: entry.occurredAt,
+          actorName: actorId ? (names.get(actorId) ?? null) : null,
+          orderCode: entry.order?.orderCode ?? null,
+          callNumber: entry.order?.callNumber ?? null,
+          reason: null,
+          note: null,
+          status: CashDrawerMovementStatus.APPROVED,
+        };
+      }),
+      ...movements.map((m) => this.movementActivity(m, names)),
+    ].sort((a, b) => b.at.getTime() - a.at.getTime());
+    return { totals, activities };
+  }
+
+  private async pendingMovements(db: Db, where: { stationId?: string; branchId?: string }) {
+    const movements = await db.cashDrawerMovement.findMany({
+      where: { ...where, status: CashDrawerMovementStatus.PENDING },
+      orderBy: { createdAt: 'desc' },
+      include: { station: { select: { name: true } } },
+    });
+    const names = await this.names(
+      movements.map((m) => m.requestedByEmployeeId),
+      db,
+    );
+    return movements.map((m) => ({
+      ...this.movementActivity(m, names),
+      stationId: m.stationId,
+      stationName: m.station.name,
+    }));
+  }
+
+  private movementActivity(
+    m: {
+      id: string;
+      type: CashDrawerMovementType;
+      amount: Prisma.Decimal;
+      effectiveAt: Date | null;
+      createdAt: Date;
+      requestedByEmployeeId: string;
+      reason: CashDrawerReason;
+      note: string;
+      status: CashDrawerMovementStatus;
+    },
+    names: Map<string, string>,
+  ): DrawerActivity {
+    return {
+      id: m.id,
+      kind: m.type,
+      amount: m.amount,
+      at: m.effectiveAt ?? m.createdAt,
+      actorName: names.get(m.requestedByEmployeeId) ?? null,
+      orderCode: null,
+      callNumber: null,
+      reason: m.reason,
+      note: m.note,
+      status: m.status,
+    };
+  }
+
+  private countView(count: CashDrawerCount, names: Map<string, string>) {
+    return {
+      id: count.id,
+      stationId: count.stationId,
+      periodStartedAt: count.periodStartedAt,
+      countedAt: count.countedAt,
+      openingAmount: count.openingAmount,
+      expectedAmount: count.expectedAmount,
+      countedAmount: count.countedAmount,
+      variance: count.variance,
+      attempts: count.attempts,
+      blindCount: count.blindCount,
+      countedByName: names.get(count.countedByEmployeeId) ?? null,
+      keptAmount: count.keptAmount,
+      handoverAmount: count.handoverAmount,
+      closedAt: count.closedAt,
+      handoverReceivedAmount: count.handoverReceivedAmount,
+      handoverReceivedAt: count.handoverReceivedAt,
+      handoverReceivedByName: count.handoverReceivedById
+        ? (names.get(count.handoverReceivedById) ?? null)
+        : null,
+      varianceStatus: count.varianceStatus,
+      explanation: count.explanation,
+      explainedAt: count.explainedAt,
+      resolution: count.resolution,
+      resolutionNote: count.resolutionNote,
+      resolvedAt: count.resolvedAt,
+      resolvedByName: count.resolvedById ? (names.get(count.resolvedById) ?? null) : null,
+    };
+  }
+
+  private async names(ids: Array<string | null | undefined>, db: Db = this.prisma) {
+    const unique = [...new Set(ids.filter((id): id is string => Boolean(id)))];
+    if (!unique.length) return new Map<string, string>();
+    const employees = await db.employee.findMany({
+      where: { id: { in: unique } },
+      select: { id: true, firstName: true, lastName: true },
+    });
+    return new Map(employees.map((e) => [e.id, `${e.firstName} ${e.lastName}`.trim()]));
+  }
+
+  private async station(db: Db, branchId: string, stationId: string) {
+    const station = await db.posStation.findFirst({
+      where: { id: stationId, branchId, status: 'ACTIVE' },
+      select: { id: true, name: true },
+    });
+    if (!station) throw new NotFoundException('Active counter not found in your branch');
+    return station;
+  }
+
+  /** Khoá két của quầy trong giao dịch để hai máy không chốt hay ghi cùng lúc. */
+  private async lockDrawer(tx: Prisma.TransactionClient, stationId: string) {
+    await tx.$queryRaw`SELECT id FROM cash_drawers WHERE station_id = ${stationId}::uuid FOR UPDATE`;
+    const drawer = await tx.cashDrawer.findUnique({ where: { stationId } });
+    if (!drawer)
+      throw new ConflictException(
+        'This counter has no cash drawer yet; ask the Store Manager to set it up',
+      );
+    return drawer;
+  }
+
+  private async findCount(db: Db, branchId: string, countId: string) {
+    const count = await db.cashDrawerCount.findFirst({ where: { id: countId, branchId } });
+    if (!count) throw new NotFoundException('Drawer count not found in your branch');
+    return count;
+  }
+
+  private cashierActor(user: AuthenticatedUser): Actor {
+    if (user.role !== AppRole.CASHIER || !user.branchId || !user.employeeId)
+      throw new ForbiddenException('An assigned Cashier is required');
+    return { branchId: user.branchId, employeeId: user.employeeId, role: user.role };
+  }
+
+  private managerActor(user: AuthenticatedUser): Actor {
+    if (user.role !== AppRole.MANAGER || !user.branchId || !user.employeeId)
+      throw new ForbiddenException('An assigned Store Manager is required');
+    return { branchId: user.branchId, employeeId: user.employeeId, role: user.role };
+  }
+}

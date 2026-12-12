@@ -48,6 +48,16 @@ export class CashierRefundDto {
   items?: RefundLineDto[];
   @ApiProperty({ enum: refundReasonCodes }) @IsIn(refundReasonCodes) reasonCode!: string;
   @ApiPropertyOptional({ maxLength: 500 }) @IsOptional() @IsString() @MaxLength(450) note?: string;
+  @ApiPropertyOptional({ format: 'uuid', description: 'Counter whose cash drawer pays the refund' })
+  @IsOptional()
+  @IsUUID()
+  stationId?: string;
+}
+export class CompleteRefundDto {
+  @ApiPropertyOptional({ format: 'uuid', description: 'Counter whose cash drawer pays the refund' })
+  @IsOptional()
+  @IsUUID()
+  stationId?: string;
 }
 @ApiBearerAuth(SWAGGER_ACCESS_TOKEN)
 @ApiTags('Cashier · Cash refunds')
@@ -101,7 +111,11 @@ export class CashierRefundApprovalsController {
 
   @Post(':requestId/complete')
   @ApiOperation({ summary: 'Confirm cash paid to the customer after Store Manager approval' })
-  complete(@CurrentUser() user: AuthenticatedUser, @Param('requestId', ParseUUIDPipe) requestId: string) {
-    return this.refunds.completeApprovedRefund(user, requestId);
+  complete(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('requestId', ParseUUIDPipe) requestId: string,
+    @Body() dto: CompleteRefundDto,
+  ) {
+    return this.refunds.completeApprovedRefund(user, requestId, dto?.stationId);
   }
 }

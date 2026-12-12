@@ -245,12 +245,19 @@ export class PaidOrderRefundService {
       throw new BadRequestException(
         'Valid reason required; OTHER requires a note of at least 5 characters',
       );
-    return this.cancelPaidOrder(user, orderId, {
-      reason: dto.reasonCode + (dto.note?.trim() ? ': ' + dto.note.trim() : ''),
-      refundMethod: RefundMethod.CASH,
-      reasonCode: dto.reasonCode,
-      orderItemIds: dto.items?.map((item) => item.orderItemId),
-    });
+    const stationId = await this.refundStation(user, dto.stationId);
+    return this.cancelPaidOrder(
+      user,
+      orderId,
+      {
+        reason: dto.reasonCode + (dto.note?.trim() ? ': ' + dto.note.trim() : ''),
+        refundMethod: RefundMethod.CASH,
+        reasonCode: dto.reasonCode,
+        orderItemIds: dto.items?.map((item) => item.orderItemId),
+      },
+      undefined,
+      stationId,
+    );
   }
 
   /**
@@ -486,7 +493,7 @@ export class PaidOrderRefundService {
     return updated;
   }
 
-  async completeApprovedRefund(user: AuthenticatedUser, requestId: string) {
+  async completeApprovedRefund(user: AuthenticatedUser, requestId: string, stationId?: string) {
     if (user.role !== AppRole.CASHIER || !user.branchId || !user.employeeId)
       throw new ForbiddenException('Assigned Cashier required');
     const request = await this.prisma.refundApprovalRequest.findFirst({
@@ -508,7 +515,19 @@ export class PaidOrderRefundService {
         orderItemIds: ids,
       },
       requestId,
+      await this.refundStation(user, stationId),
     );
+  }
+
+  /** Két của quầy nào trả tiền: phải là quầy đang hoạt động trong chi nhánh của người trả. */
+  private async refundStation(user: AuthenticatedUser, stationId?: string) {
+    if (!stationId) return null;
+    const station = await this.prisma.posStation.findFirst({
+      where: { id: stationId, branchId: user.branchId ?? '', status: 'ACTIVE' },
+      select: { id: true },
+    });
+    if (!station) throw new NotFoundException('Active counter not found in your branch');
+    return station.id;
   }
 
   async refundReceipt(user: AuthenticatedUser, orderId: string, refundId: string) {
@@ -531,6 +550,8 @@ export class PaidOrderRefundService {
     orderId: string,
     dto: CancelPaidOrderDto,
     approvalRequestId?: string,
+    /** Quầy trả tiền mặt; két quầy đó trừ khoản hoàn. */
+    stationId?: string | null,
   ) {
     if (
       ![AppRole.MANAGER, AppRole.CASHIER].includes(user.role) ||
@@ -837,6 +858,7 @@ export class PaidOrderRefundService {
             amount: refund.amount,
             method: payment.method,
             occurredAt: now,
+            stationId: stationId ?? null,
           });
         }
         if (approval) {

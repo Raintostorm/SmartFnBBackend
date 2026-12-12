@@ -243,6 +243,40 @@ enum CashLedgerSourceType {
   REFUND
 }
 
+/// Két tiền mặt theo quầy: khoản nạp vào hoặc chi ra không đến từ đơn hàng.
+enum CashDrawerMovementType {
+  CASH_IN
+  CASH_OUT
+}
+
+enum CashDrawerReason {
+  CHANGE_FLOAT
+  OPERATING
+  SAFE_DROP
+  BACKFILL
+  OTHER
+}
+
+enum CashDrawerMovementStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum CashDrawerVarianceStatus {
+  OK
+  NEEDS_EXPLANATION
+  EXPLAINED
+  RESOLVED
+}
+
+enum CashDrawerResolution {
+  BACKFILL
+  STAFF_COMPENSATION
+  ACCEPT_LOSS
+  REJECT
+}
+
 enum VoucherType {
   FIXED_AMOUNT
   PERCENTAGE
@@ -338,41 +372,41 @@ model Role {
 }
 
 model User {
-  id                         String     @id @default(uuid()) @db.Uuid
-  email                      String     @unique @db.VarChar(255)
-  phone                      String?    @unique @db.VarChar(20)
-  passwordHash               String     @map("password_hash") @db.VarChar(255)
-  status                     UserStatus @default(ACTIVE)
-  emailVerifiedAt            DateTime?  @map("email_verified_at") @db.Timestamptz(6)
-  lastLoginAt                DateTime?  @map("last_login_at") @db.Timestamptz(6)
-  lastPasswordChangedAt      DateTime?  @map("last_password_changed_at") @db.Timestamptz(6)
-  lastPasswordChangeMethod   String?    @map("last_password_change_method") @db.VarChar(30)
+  id                         String             @id @default(uuid()) @db.Uuid
+  email                      String             @unique @db.VarChar(255)
+  phone                      String?            @unique @db.VarChar(20)
+  passwordHash               String             @map("password_hash") @db.VarChar(255)
+  status                     UserStatus         @default(ACTIVE)
+  emailVerifiedAt            DateTime?          @map("email_verified_at") @db.Timestamptz(6)
+  lastLoginAt                DateTime?          @map("last_login_at") @db.Timestamptz(6)
+  lastPasswordChangedAt      DateTime?          @map("last_password_changed_at") @db.Timestamptz(6)
+  lastPasswordChangeMethod   String?            @map("last_password_change_method") @db.VarChar(30)
   emailSendStatus            EmailOutboxStatus? @map("email_send_status")
-  emailSentAt                DateTime?  @map("email_sent_at") @db.Timestamptz(6)
-  staffInvitationState       String?    @map("staff_invitation_state") @db.VarChar(20)
-  mustChangePassword         Boolean    @default(false) @map("must_change_password")
-  temporaryPasswordExpiresAt DateTime?  @map("temporary_password_expires_at") @db.Timestamptz(6)
+  emailSentAt                DateTime?          @map("email_sent_at") @db.Timestamptz(6)
+  staffInvitationState       String?            @map("staff_invitation_state") @db.VarChar(20)
+  mustChangePassword         Boolean            @default(false) @map("must_change_password")
+  temporaryPasswordExpiresAt DateTime?          @map("temporary_password_expires_at") @db.Timestamptz(6)
   /// Set when the account was locked at a period start because it exceeded the plan (BR-11).
-  quotaLockedAt              DateTime?  @map("quota_locked_at") @db.Timestamptz(6)
-  roleId                     String     @map("role_id") @db.Uuid
-  createdAt                  DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt                  DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
-  deletedAt                  DateTime?  @map("deleted_at") @db.Timestamptz(6)
+  quotaLockedAt              DateTime?          @map("quota_locked_at") @db.Timestamptz(6)
+  roleId                     String             @map("role_id") @db.Uuid
+  createdAt                  DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                  DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt                  DateTime?          @map("deleted_at") @db.Timestamptz(6)
 
-  role                      Role                        @relation(fields: [roleId], references: [id], onDelete: Restrict)
-  employee                  Employee?
-  owner                     Owner?
-  sessions                  AuthSession[]
-  ownerChainAssignmentsMade OwnerChainAssignment[]      @relation("OwnerChainAssignedBy")
-  reviewedApplications      RegistrationApplication[]   @relation("RegistrationReviewedBy")
-  approvedApplications      RegistrationApplication[]   @relation("RegistrationOwnerUser")
-  subscriptionEvents        BusinessSubscriptionEvent[] @relation("SubscriptionChangedBy")
-  passwordSetupTokens       PasswordSetupToken[]
-  passwordResetRequests       PasswordResetRequest[] @relation("PasswordResetSubject")
-  passwordResetsHandled       PasswordResetRequest[] @relation("PasswordResetHandler")
-  passwordResetAuditAsActor   PasswordResetAudit[]   @relation("PasswordResetAuditActor")
-  passwordResetAuditAsSubject PasswordResetAudit[]   @relation("PasswordResetAuditSubject")
-  platformSupportActions    PlatformSupportAction[]     @relation("PlatformSupportActor")
+  role                        Role                        @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  employee                    Employee?
+  owner                       Owner?
+  sessions                    AuthSession[]
+  ownerChainAssignmentsMade   OwnerChainAssignment[]      @relation("OwnerChainAssignedBy")
+  reviewedApplications        RegistrationApplication[]   @relation("RegistrationReviewedBy")
+  approvedApplications        RegistrationApplication[]   @relation("RegistrationOwnerUser")
+  subscriptionEvents          BusinessSubscriptionEvent[] @relation("SubscriptionChangedBy")
+  passwordSetupTokens         PasswordSetupToken[]
+  passwordResetRequests       PasswordResetRequest[]      @relation("PasswordResetSubject")
+  passwordResetsHandled       PasswordResetRequest[]      @relation("PasswordResetHandler")
+  passwordResetAuditAsActor   PasswordResetAudit[]        @relation("PasswordResetAuditActor")
+  passwordResetAuditAsSubject PasswordResetAudit[]        @relation("PasswordResetAuditSubject")
+  platformSupportActions      PlatformSupportAction[]     @relation("PlatformSupportActor")
 
   @@index([roleId])
   @@index([status])
@@ -710,21 +744,21 @@ model OwnerChainAssignment {
 }
 
 model RegistrationApplication {
-  id                  String                        @id @default(uuid()) @db.Uuid
-  applicationCode     String                        @unique @map("application_code") @db.VarChar(50)
-  businessName        String                        @map("business_name") @db.VarChar(150)
-  taxCode             String?                       @map("tax_code") @db.VarChar(50)
-  representativeName  String                        @map("representative_name") @db.VarChar(150)
-  representativeEmail String                        @map("representative_email") @db.VarChar(255)
-  representativePhone String                        @map("representative_phone") @db.VarChar(20)
-  headquartersAddress String?                       @map("headquarters_address") @db.VarChar(500)
-  requestedPlanId     String?                       @map("requested_plan_id") @db.Uuid
-  approvedPlanId      String?                       @map("approved_plan_id") @db.Uuid
-  activationTokenHash String?                       @unique @map("activation_token_hash") @db.VarChar(64)
-  activationExpiresAt DateTime?                     @map("activation_expires_at") @db.Timestamptz(6)
-  activatedAt         DateTime?                     @map("activated_at") @db.Timestamptz(6)
+  id                     String                        @id @default(uuid()) @db.Uuid
+  applicationCode        String                        @unique @map("application_code") @db.VarChar(50)
+  businessName           String                        @map("business_name") @db.VarChar(150)
+  taxCode                String?                       @map("tax_code") @db.VarChar(50)
+  representativeName     String                        @map("representative_name") @db.VarChar(150)
+  representativeEmail    String                        @map("representative_email") @db.VarChar(255)
+  representativePhone    String                        @map("representative_phone") @db.VarChar(20)
+  headquartersAddress    String?                       @map("headquarters_address") @db.VarChar(500)
+  requestedPlanId        String?                       @map("requested_plan_id") @db.Uuid
+  approvedPlanId         String?                       @map("approved_plan_id") @db.Uuid
+  activationTokenHash    String?                       @unique @map("activation_token_hash") @db.VarChar(64)
+  activationExpiresAt    DateTime?                     @map("activation_expires_at") @db.Timestamptz(6)
+  activatedAt            DateTime?                     @map("activated_at") @db.Timestamptz(6)
   /// When the current activation link was issued (approve, change plan, resend) — PS-01 follow-up list.
-  activationSentAt    DateTime?                     @map("activation_sent_at") @db.Timestamptz(6)
+  activationSentAt       DateTime?                     @map("activation_sent_at") @db.Timestamptz(6)
   /// Last time the current activation link was opened on the public activation page.
   activationLastOpenedAt DateTime?                  @map("activation_last_opened_at") @db.Timestamptz(6)
   businessType        RegistrationBusinessType      @default(ENTERPRISE) @map("business_type")
@@ -1162,7 +1196,7 @@ model PasswordResetAudit {
   requestId     String?  @map("request_id") @db.Uuid
   createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  actor User? @relation("PasswordResetAuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  actor   User? @relation("PasswordResetAuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
   subject User? @relation("PasswordResetAuditSubject", fields: [subjectUserId], references: [id], onDelete: SetNull)
 
   @@index([subjectUserId, createdAt])
@@ -1769,6 +1803,8 @@ model CashLedgerEntry {
   orderId       String?              @map("order_id") @db.Uuid
   paymentId     String?              @map("payment_id") @db.Uuid
   refundId      String?              @map("refund_id") @db.Uuid
+  /// Quầy (két) nhận hoặc trả tiền; null với dòng cũ và tiền Store Manager trả ngoài quầy.
+  stationId     String?              @map("station_id") @db.Uuid
   direction     CashLedgerDirection
   sourceType    CashLedgerSourceType @map("source_type")
   sourceId      String               @map("source_id") @db.VarChar(100)
@@ -1782,10 +1818,12 @@ model CashLedgerEntry {
   order   Order?          @relation(fields: [orderId], references: [id], onDelete: Restrict)
   payment Payment?        @relation(fields: [paymentId], references: [id], onDelete: Restrict)
   refund  Refund?         @relation(fields: [refundId], references: [id], onDelete: Restrict)
+  station PosStation?     @relation(fields: [stationId], references: [id], onDelete: Restrict)
 
   @@unique([sourceType, sourceId])
   @@index([branchId, occurredAt])
   @@index([chainId, occurredAt])
+  @@index([stationId, occurredAt])
   @@map("cash_ledger_entries")
 }
 
@@ -2066,14 +2104,105 @@ model PosStation {
   createdAt             DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt             DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  branch         Branch          @relation(fields: [branchId], references: [id], onDelete: Cascade)
-  displayDevices DisplayDevice[]
-  printJobs      PrintJob[]
-  payments       Payment[]
+  branch              Branch               @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  displayDevices      DisplayDevice[]
+  printJobs           PrintJob[]
+  payments            Payment[]
+  cashLedgerEntries   CashLedgerEntry[]
+  cashDrawer          CashDrawer?
+  cashDrawerMovements CashDrawerMovement[]
+  cashDrawerCounts    CashDrawerCount[]
 
   @@unique([branchId, name])
   @@index([branchId, status])
   @@map("pos_stations")
+}
+
+/// Két tiền mặt của một quầy. Không có ca: số dư chạy liên tục, mỗi lần chốt két mở một kỳ đối soát mới.
+model CashDrawer {
+  id              String   @id @default(uuid()) @db.Uuid
+  branchId        String   @map("branch_id") @db.Uuid
+  stationId       String   @unique @map("station_id") @db.Uuid
+  /// Tiền trong két khi bắt đầu kỳ hiện tại (lúc khởi tạo, hoặc số để lại ở lần chốt trước).
+  openingAmount   Decimal  @map("opening_amount") @db.Decimal(14, 2)
+  periodStartedAt DateTime @map("period_started_at") @db.Timestamptz(6)
+  /// Mức để lại trong két mà Store Manager đặt cho quầy này.
+  defaultKeep     Decimal  @map("default_keep") @db.Decimal(14, 2)
+  /// Lần đếm thứ nhất lệch quá ngưỡng, chờ thu ngân đếm lại; không lộ số dự kiến.
+  pendingAttempt  Json?    @map("pending_attempt")
+  initializedById String   @map("initialized_by_employee_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  station PosStation @relation(fields: [stationId], references: [id], onDelete: Cascade)
+
+  @@index([branchId])
+  @@map("cash_drawers")
+}
+
+/// Khoản nạp hoặc chi ngoài đơn. Không sửa, không xoá: sai thì ghi thêm khoản khác.
+model CashDrawerMovement {
+  id                    String                   @id @default(uuid()) @db.Uuid
+  branchId              String                   @map("branch_id") @db.Uuid
+  stationId             String                   @map("station_id") @db.Uuid
+  type                  CashDrawerMovementType
+  reason                CashDrawerReason
+  amount                Decimal                  @db.Decimal(14, 2)
+  note                  String                   @db.VarChar(500)
+  status                CashDrawerMovementStatus
+  requestedByEmployeeId String                   @map("requested_by_employee_id") @db.Uuid
+  requestedByRole       String                   @map("requested_by_role") @db.VarChar(30)
+  reviewedByEmployeeId  String?                  @map("reviewed_by_employee_id") @db.Uuid
+  reviewNote            String?                  @map("review_note") @db.VarChar(500)
+  reviewedAt            DateTime?                @map("reviewed_at") @db.Timestamptz(6)
+  /// Lúc tiền thực sự vào hoặc ra khỏi két; null khi còn chờ duyệt hoặc bị từ chối.
+  effectiveAt           DateTime?                @map("effective_at") @db.Timestamptz(6)
+  createdAt             DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  station PosStation @relation(fields: [stationId], references: [id], onDelete: Restrict)
+
+  @@index([stationId, effectiveAt])
+  @@index([branchId, status])
+  @@map("cash_drawer_movements")
+}
+
+/// Một lần chốt két: đếm mù, chênh lệch, số để lại, tiền nộp về và cách xử lý chênh lệch.
+model CashDrawerCount {
+  id                     String                   @id @default(uuid()) @db.Uuid
+  branchId               String                   @map("branch_id") @db.Uuid
+  stationId              String                   @map("station_id") @db.Uuid
+  periodStartedAt        DateTime                 @map("period_started_at") @db.Timestamptz(6)
+  countedAt              DateTime                 @map("counted_at") @db.Timestamptz(6)
+  openingAmount          Decimal                  @map("opening_amount") @db.Decimal(14, 2)
+  expectedAmount         Decimal                  @map("expected_amount") @db.Decimal(14, 2)
+  countedAmount          Decimal                  @map("counted_amount") @db.Decimal(14, 2)
+  variance               Decimal                  @db.Decimal(14, 2)
+  /// Các lần đếm: [{ attempt, amount, denominations, at }].
+  attempts               Json
+  blindCount             Boolean                  @map("blind_count")
+  countedByEmployeeId    String                   @map("counted_by_employee_id") @db.Uuid
+  countedByRole          String                   @map("counted_by_role") @db.VarChar(30)
+  /// null cho tới khi thu ngân chọn số để lại.
+  keptAmount             Decimal?                 @map("kept_amount") @db.Decimal(14, 2)
+  handoverAmount         Decimal?                 @map("handover_amount") @db.Decimal(14, 2)
+  closedAt               DateTime?                @map("closed_at") @db.Timestamptz(6)
+  handoverReceivedAmount Decimal?                 @map("handover_received_amount") @db.Decimal(14, 2)
+  handoverReceivedAt     DateTime?                @map("handover_received_at") @db.Timestamptz(6)
+  handoverReceivedById   String?                  @map("handover_received_by_employee_id") @db.Uuid
+  varianceStatus         CashDrawerVarianceStatus @map("variance_status")
+  explanation            String?                  @db.VarChar(500)
+  explainedAt            DateTime?                @map("explained_at") @db.Timestamptz(6)
+  resolution             CashDrawerResolution?
+  resolutionNote         String?                  @map("resolution_note") @db.VarChar(500)
+  resolvedAt             DateTime?                @map("resolved_at") @db.Timestamptz(6)
+  resolvedById           String?                  @map("resolved_by_employee_id") @db.Uuid
+  createdAt              DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  station PosStation @relation(fields: [stationId], references: [id], onDelete: Restrict)
+
+  @@index([stationId, countedAt])
+  @@index([branchId, countedAt])
+  @@map("cash_drawer_counts")
 }
 
 model OrderTrackingToken {

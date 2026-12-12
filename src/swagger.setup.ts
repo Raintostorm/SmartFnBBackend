@@ -44,6 +44,14 @@ export const SWAGGER_TAGS = [
     'Cashier gửi yêu cầu hoàn tiền ngày trước và xác nhận sau khi trả tiền mặt.',
   ],
   ['Cashier · Orders', 'Cashier tạo, sửa, chốt, hủy và in lại đơn tại quầy.'],
+  [
+    'Cashier · Cash drawer',
+    'Két tiền mặt của quầy: nạp, chi ra, chốt két đếm mù và giải trình chênh lệch.',
+  ],
+  [
+    'Store Manager · Cash drawers',
+    'Khởi tạo két, nạp tiền lẻ, rút cất két sắt, duyệt khoản chi, nhận tiền nộp về và xử lý chênh lệch.',
+  ],
   ['Cashier · Payments', 'Cashier thu tiền mặt hoặc tạo thanh toán QR PayOS.'],
   ['Cashier receipt documents', 'PDF biên nhận bất biến để xem lại và in từ lịch sử đơn quầy.'],
   [
