@@ -30,6 +30,8 @@ export const ACTIVATION_REMINDER_BEFORE_MS = 2 * DAY_MS;
 export const RESEND_MIN_INTERVAL_MS = 10 * 60_000;
 export const RESEND_PER_APPLICATION_PER_DAY = 3;
 export const RESEND_PER_IP_PER_HOUR = 10;
+/** Staff cannot send another link within this time of the last one being issued (by the applicant or by staff). */
+export const LINK_RENEWED_GUARD_MS = 2 * 60_000;
 
 export type ExpiredReasonName = 'NEEDS_INFO_TIMEOUT' | 'APPROVAL_TIMEOUT';
 

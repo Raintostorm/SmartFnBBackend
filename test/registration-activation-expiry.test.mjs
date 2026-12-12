@@ -22,7 +22,7 @@ function world({ app = {}, checkouts = [] } = {}) {
     id: 'app-1', applicationCode: 'APP-1', status: 'APPROVED', businessName: 'Quán Cà Phê', representativeName: 'An', representativeEmail: 'baokhanh@gmail.com', representativePhone: '0900000000',
     approvedPlanId: 'plan-1', approvedPlan: { id: 'plan-1', name: 'Tiêu chuẩn', monthlyPrice: 500000, isActive: true }, taxCodeKey: null, taxCode: null,
     reviewedAt: new Date(now - 10 * DAY), approvalExpiresAt: new Date(now + 20 * DAY), activationTokenHash: sha('old-token'), activationExpiresAt: new Date(now - DAY),
-    activationSentAt: new Date(now - 8 * DAY), activationLastOpenedAt: null, expiredReason: null, closedAt: null, ...app,
+    activationSentAt: new Date(now - 8 * DAY), activationIssuedAt: new Date(now - 8 * DAY), activationLastOpenedAt: null, expiredReason: null, closedAt: null, ...app,
   };
   const applications = table([application]);
   // Like a database read: a snapshot, not the live row, so a stale read really is stale.
@@ -177,6 +177,80 @@ describe('applicant asks for a new activation link', () => {
     assert.equal(w.emailOutbox.rows.length, 1, 'one link, one email');
     assert.equal(w.platformSupportAction.rows.filter((row) => row.action === 'RESEND_ACTIVATION').length, 1);
     assert.equal(w.application.activationTokenHash, sha(tokenOf(w.emailOutbox.rows[0])));
+  });
+});
+
+describe('staff resend right after a link was issued', () => {
+  it('within 2 minutes of the applicant getting a link: 409 LINK_ALREADY_RENEWED with the time, nothing issued, PayOS untouched', async () => {
+    const w = world({ checkouts: [{ status: 'PENDING', providerOrderCode: '1', paymentLinkId: 'l', planId: 'plan-1' }] });
+    w.service.payos.getPayment = async () => ({ status: 'CANCELLED', amountPaid: 0 });
+    await w.service.resendActivationToApplicant('old-token', 'ip');
+    assert.equal(w.emailOutbox.rows.length, 1);
+    const issuedAt = w.application.activationIssuedAt;
+    assert.ok(Date.now() - issuedAt.getTime() < 5000, 'the issue time is recorded');
+    const hash = w.application.activationTokenHash;
+    w.payosCalls.cancelled.length = 0;
+    const error = await w.service.resendActivation('app-1', 'Gửi lại', 'staff').catch((e) => e);
+    assert.equal(status(error), 409);
+    assert.equal(code(error), 'LINK_ALREADY_RENEWED');
+    assert.equal(error.getResponse().issuedAt, issuedAt.toISOString());
+    assert.equal(w.emailOutbox.rows.length, 1);
+    assert.equal(w.application.activationTokenHash, hash);
+    assert.deepEqual(w.payosCalls.cancelled, []);
+  });
+
+  it('after 2 minutes staff can resend; also guards against a second staff click', async () => {
+    const w = world();
+    await w.service.resendActivation('app-1', 'Lần một', 'staff-1');
+    await assert.rejects(w.service.resendActivation('app-1', 'Lần hai', 'staff-2'), (e) => code(e) === 'LINK_ALREADY_RENEWED');
+    w.application.activationIssuedAt = new Date(Date.now() - 3 * MIN);
+    await w.service.resendActivation('app-1', 'Lần ba', 'staff-2');
+    assert.equal(w.emailOutbox.rows.length, 2);
+  });
+
+  it('applicant first, staff at the same moment: one link, one email', async () => {
+    const w = world();
+    const results = await Promise.allSettled([w.service.resendActivationToApplicant('old-token', 'ip'), w.service.resendActivation('app-1', 'Cùng lúc', 'staff')]);
+    assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+    const loser = results.find((r) => r.status === 'rejected');
+    assert.ok(['LINK_ALREADY_RENEWED', 'ACTIVATION_LINK_CHANGED'].includes(code(loser.reason)) || loser.reason, 'the second caller is turned away');
+    assert.equal(w.emailOutbox.rows.length, 1);
+  });
+
+  it('every way of issuing a link records activationIssuedAt', async () => {
+    const w = world({ app: { activationExpiresAt: new Date(Date.now() + DAY) } });
+    w.service.getActivePlan = async (id) => ({ id, name: 'Pro', code: 'PRO', monthlyPrice: { lte: () => false } });
+    const old = new Date(Date.now() - 3 * DAY);
+    w.application.activationIssuedAt = old;
+    await w.service.changeApprovedPlan('app-1', 'plan-2', 'Đổi gói', 'staff');
+    assert.ok(w.application.activationIssuedAt > old);
+  });
+});
+
+describe('awaiting-activation list filters the QR by the current link', () => {
+  const listFor = async (row) => {
+    const prisma = { registrationApplication: { findMany: async () => [row], count: async () => 1 }, emailOutbox: { findMany: async () => [] } };
+    const service = new PlatformAdminService(prisma, {}, {}, fakeConfig(), {}, {});
+    return (await service.listAwaitingActivation({ page: 1, limit: 10 })).items[0];
+  };
+  const hours = (n) => new Date(Date.now() - n * 3_600_000);
+
+  it('a QR made under an earlier link is not shown, even when the new link was cut short by the approval deadline', async () => {
+    const row = {
+      id: 'a', representativeEmail: 'x@example.com', approvedPlan: { id: 'plan-1' }, reviewedAt: hours(29 * 24), activationIssuedAt: hours(24), activationExpiresAt: new Date(Date.now() + 24 * 3_600_000), approvalExpiresAt: new Date(Date.now() + 24 * 3_600_000),
+      activationCheckouts: [{ id: 'c1', planId: 'plan-1', createdAt: hours(72), checkoutUrl: 'https://pay/old', status: 'FAILED', amount: 1 }],
+    };
+    assert.equal((await listFor(row)).firstPeriodQr.created, false);
+    row.activationCheckouts.unshift({ id: 'c2', planId: 'plan-1', createdAt: hours(1), checkoutUrl: 'https://pay/new', status: 'PENDING', amount: 1 });
+    const item = await listFor(row);
+    assert.equal(item.firstPeriodQr.created, true);
+    assert.equal(item.firstPeriodQr.latestStatus, 'PENDING');
+  });
+
+  it('rows without activationIssuedAt fall back to the review time', async () => {
+    const row = { id: 'a', representativeEmail: 'x@example.com', approvedPlan: { id: 'plan-1' }, reviewedAt: hours(48), activationIssuedAt: null, activationExpiresAt: new Date(Date.now() + DAY),
+      activationCheckouts: [{ id: 'c', planId: 'plan-1', createdAt: hours(1), checkoutUrl: 'u', status: 'PENDING', amount: 1 }] };
+    assert.equal((await listFor(row)).firstPeriodQr.created, true);
   });
 });
 

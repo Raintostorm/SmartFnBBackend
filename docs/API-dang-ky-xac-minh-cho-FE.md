@@ -66,5 +66,6 @@ Nhật ký hỗ trợ: `supportActions[].actor` có thể `null`; dùng `actorTy
 - Giới hạn: 1 lần/10 phút và 3 lần/ngày theo hồ sơ, 10 lần/giờ theo IP. 429 có `retryAfterSeconds`.
 - `APPROVAL_EXPIRED` (410): hồ sơ đã quá 30 ngày kể từ khi duyệt; trang chỉ nên dẫn tới `/signup`. Nhân viên gửi lại link hoặc đổi gói sau mốc này nhận 409 `APPROVAL_EXPIRED` (chi tiết hồ sơ: `approvalExpiresAt` đã qua).
 - `GET tracking` trả thêm `approvalExpiresAt` (chỉ khi hồ sơ `APPROVED`, ngược lại `null`) để trang theo dõi nhắc hạn kích hoạt.
+- Nhân viên bấm gửi lại khi link vừa được cấp trong 2 phút gần nhất (bởi khách, nhân viên khác hoặc email nhắc) → 409 `LINK_ALREADY_RENEWED { issuedAt }`, không gửi thêm email. FE tải lại hồ sơ và báo "Vừa có liên kết mới lúc …". Mốc cấp link là `activationIssuedAt`; `firstPeriodQr` ở danh sách chờ kích hoạt chỉ tính QR tạo sau mốc này.
 - Email nhắc (template `REGISTRATION_ACTIVATION_REMINDER`) gửi khi link còn ≤ 2 ngày, kèm link mới.
 - Hồ sơ `EXPIRED`: `expiredReason` phân biệt `NEEDS_INFO_TIMEOUT` (hết hạn bổ sung) và `APPROVAL_TIMEOUT` (hết hạn duyệt). Nhật ký có `EXPIRE_APPROVAL` (SYSTEM) và `RESEND_ACTIVATION` với `actorType = APPLICANT`.

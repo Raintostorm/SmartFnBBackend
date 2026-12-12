@@ -195,7 +195,7 @@ export class RegistrationMaintenanceWorker implements OnModuleInit, OnModuleDest
             },
             select: { id: true },
           });
-          await tx.registrationApplication.update({ where: { id }, data: { activationTokenHash: hashToken(token), activationLastOpenedAt: null } });
+          await tx.registrationApplication.update({ where: { id }, data: { activationTokenHash: hashToken(token), activationIssuedAt: now, activationLastOpenedAt: null } });
           return email.id;
         });
         if (emailId) {

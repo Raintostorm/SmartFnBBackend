@@ -730,6 +730,8 @@ model RegistrationApplication {
   activatedAt         DateTime?                     @map("activated_at") @db.Timestamptz(6)
   /// When the current activation link was issued (approve, change plan, resend) — PS-01 follow-up list.
   activationSentAt    DateTime?                     @map("activation_sent_at") @db.Timestamptz(6)
+  /// When the current activation link was issued (approve, change plan, resend by staff or applicant, reminder).
+  activationIssuedAt  DateTime?                     @map("activation_issued_at") @db.Timestamptz(6)
   /// Last time the current activation link was opened on the public activation page.
   activationLastOpenedAt DateTime?                  @map("activation_last_opened_at") @db.Timestamptz(6)
   businessType        RegistrationBusinessType      @default(ENTERPRISE) @map("business_type")
