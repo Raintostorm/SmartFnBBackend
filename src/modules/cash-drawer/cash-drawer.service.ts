@@ -27,9 +27,11 @@ import type {
   DrawerCountDto,
   ExplainDrawerCountDto,
   InitDrawerDto,
+  OwnerDrawerQueryDto,
   ReceiveHandoverDto,
   ResolveDrawerCountDto,
   ReviewDrawerMovementDto,
+  UpdateCashDrawerPolicyDto,
   UpdateDrawerDto,
 } from './cash-drawer.dto.js';
 import {
@@ -37,12 +39,21 @@ import {
   denominationTotal,
   drawerTotals,
   needsRecount,
+  policyFromRow,
   varianceStatusFor,
   type CashDrawerPolicy,
 } from './cash-drawer.policy.js';
 
 type Db = PrismaService | Prisma.TransactionClient;
 type Actor = { branchId: string; employeeId: string; role: AppRole };
+
+/** Két không chốt quá ngần này thì báo "quên chốt két". */
+const OVERDUE_MS = 24 * 60 * 60 * 1000;
+/** Lần chốt còn chênh lệch chưa xử lý. */
+const OPEN_VARIANCE: CashDrawerVarianceStatus[] = [
+  CashDrawerVarianceStatus.NEEDS_EXPLANATION,
+  CashDrawerVarianceStatus.EXPLAINED,
+];
 
 /** Lý do thu ngân được chọn; SAFE_DROP (rút cất két sắt) chỉ Store Manager làm. */
 const CASHIER_REASONS: Record<CashDrawerMovementType, CashDrawerReason[]> = {
@@ -81,7 +92,7 @@ interface PendingAttempt {
 
 @Injectable()
 export class CashDrawerService {
-  /** Tách thành thuộc tính để test thay được chính sách. */
+  /** Chính sách mặc định khi chuỗi chưa đặt; tách thành thuộc tính để test thay được. */
   policy: CashDrawerPolicy = CASH_DRAWER_POLICY;
 
   constructor(private readonly prisma: PrismaService) {}
@@ -92,9 +103,9 @@ export class CashDrawerService {
     const actor = this.cashierActor(user);
     const station = await this.station(this.prisma, actor.branchId, stationId);
     const drawer = await this.prisma.cashDrawer.findUnique({ where: { stationId } });
-    const blind = this.policy.blindCount;
-    if (!drawer)
-      return { station, initialized: false as const, policy: this.policy, blindCount: blind };
+    const policy = await this.policyFor(this.prisma, actor.branchId);
+    const blind = policy.blindCount;
+    if (!drawer) return { station, initialized: false as const, policy, blindCount: blind };
     const now = new Date();
     const period = await this.period(this.prisma, drawer, now);
     const pending = await this.pendingMovements(this.prisma, { stationId });
@@ -109,13 +120,11 @@ export class CashDrawerService {
         orderBy: { countedAt: 'desc' },
       }),
     ]);
-    const names = await this.names([
-      ...counts.flatMap((count) => [count.countedByEmployeeId, count.handoverReceivedById]),
-    ]);
+    const names = await this.names(counts.flatMap((count) => this.countActors(count)));
     return {
       station,
       initialized: true as const,
-      policy: this.policy,
+      policy,
       blindCount: blind,
       periodStartedAt: drawer.periodStartedAt,
       openingAmount: drawer.openingAmount,
@@ -138,8 +147,9 @@ export class CashDrawerService {
     return this.prisma.$transaction(async (tx) => {
       await this.station(tx, actor.branchId, dto.stationId);
       await this.lockDrawer(tx, dto.stationId);
+      const policy = await this.policyFor(tx, actor.branchId);
       const needsApproval =
-        dto.type === CashDrawerMovementType.CASH_OUT && dto.amount > this.policy.cashierSpendLimit;
+        dto.type === CashDrawerMovementType.CASH_OUT && dto.amount > policy.cashierSpendLimit;
       const now = new Date();
       const movement = await tx.cashDrawerMovement.create({
         data: {
@@ -177,6 +187,7 @@ export class CashDrawerService {
     return this.prisma.$transaction(async (tx) => {
       await this.station(tx, actor.branchId, dto.stationId);
       const drawer = await this.lockDrawer(tx, dto.stationId);
+      const policy = await this.policyFor(tx, actor.branchId);
       const open = await tx.cashDrawerCount.findFirst({
         where: { stationId: dto.stationId, closedAt: null },
       });
@@ -190,7 +201,7 @@ export class CashDrawerService {
         at: now.toISOString(),
         employeeId: actor.employeeId,
       };
-      if (needsRecount(dto.amount, totals.expected, pending !== null, this.policy)) {
+      if (needsRecount(dto.amount, totals.expected, pending !== null, policy)) {
         await tx.cashDrawer.update({
           where: { id: drawer.id },
           data: { pendingAttempt: attempt as unknown as Prisma.InputJsonValue },
@@ -216,10 +227,10 @@ export class CashDrawerService {
           countedAmount: counted,
           variance,
           attempts: attempts as unknown as Prisma.InputJsonValue,
-          blindCount: this.policy.blindCount,
+          blindCount: policy.blindCount,
           countedByEmployeeId: actor.employeeId,
           countedByRole: actor.role,
-          varianceStatus: varianceStatusFor(variance, this.policy),
+          varianceStatus: varianceStatusFor(variance, policy),
         },
       });
       // Tiền vẫn nằm nguyên trong két cho tới khi thu ngân chọn số để lại.
@@ -323,15 +334,9 @@ export class CashDrawerService {
       include: { station: { select: { name: true } } },
     });
     const requests = await this.pendingMovements(this.prisma, { branchId: actor.branchId });
-    const names = await this.names(
-      counts.flatMap((count) => [
-        count.countedByEmployeeId,
-        count.handoverReceivedById,
-        count.resolvedById,
-      ]),
-    );
+    const names = await this.names(counts.flatMap((count) => this.countActors(count)));
     return {
-      policy: this.policy,
+      policy: await this.policyFor(this.prisma, actor.branchId),
       drawers,
       counts: counts.map((count) => ({
         ...this.countView(count, names),
@@ -366,7 +371,9 @@ export class CashDrawerService {
         stationId,
         openingAmount: new Prisma.Decimal(dto.openingAmount),
         periodStartedAt: new Date(),
-        defaultKeep: new Prisma.Decimal(dto.defaultKeep ?? this.policy.defaultKeep),
+        defaultKeep: new Prisma.Decimal(
+          dto.defaultKeep ?? (await this.policyFor(this.prisma, actor.branchId)).defaultKeep,
+        ),
         initializedById: actor.employeeId,
       },
     });
@@ -494,15 +501,204 @@ export class CashDrawerService {
         resolvedById: actor.employeeId,
       },
     });
-    const names = await this.names([
-      updated.countedByEmployeeId,
-      updated.handoverReceivedById,
-      updated.resolvedById,
+    const names = await this.names(this.countActors(updated));
+    return this.countView(updated, names);
+  }
+
+  // ───────────── Brand Manager ─────────────
+
+  /**
+   * Két tiền mặt của cả chuỗi: chính sách, tình hình từng chi nhánh và các lần chốt.
+   * Lần chốt do chính Store Manager đứng quầy (`escalated`) chỉ Brand Manager xử lý được.
+   */
+  async ownerOverview(user: AuthenticatedUser, chainId: string, query: OwnerDrawerQueryDto) {
+    await this.assertChainOwner(user, chainId);
+    const branches = await this.prisma.branch.findMany({
+      where: { chainId, deletedAt: null },
+      orderBy: { name: 'asc' },
+      select: { id: true, name: true },
+    });
+    if (query.branchId && !branches.some((branch) => branch.id === query.branchId))
+      throw new NotFoundException('Branch not found in this chain');
+    const branchIds = branches.map((branch) => branch.id);
+    const now = new Date();
+    const [stations, openCounts, handoverCounts] = await Promise.all([
+      this.prisma.posStation.findMany({
+        where: { branchId: { in: branchIds }, status: 'ACTIVE' },
+        select: { id: true, branchId: true, cashDrawer: true },
+      }),
+      this.prisma.cashDrawerCount.findMany({
+        where: { branchId: { in: branchIds }, varianceStatus: { in: OPEN_VARIANCE } },
+        select: { branchId: true, countedByRole: true },
+      }),
+      this.prisma.cashDrawerCount.findMany({
+        where: {
+          branchId: { in: branchIds },
+          closedAt: { not: null },
+          handoverAmount: { gt: 0 },
+          handoverReceivedAt: null,
+        },
+        select: { branchId: true, handoverAmount: true },
+      }),
     ]);
+    const expectedByStation = new Map<string, Prisma.Decimal>();
+    await Promise.all(
+      stations.map(async (station) => {
+        if (!station.cashDrawer) return;
+        const { totals } = await this.period(this.prisma, station.cashDrawer, now);
+        expectedByStation.set(station.id, totals.expected);
+      }),
+    );
+    const zero = new Prisma.Decimal(0);
+    const branchViews = branches.map((branch) => {
+      const own = stations.filter((station) => station.branchId === branch.id);
+      const drawers = own.filter((station) => station.cashDrawer);
+      const handovers = handoverCounts.filter((count) => count.branchId === branch.id);
+      const open = openCounts.filter((count) => count.branchId === branch.id);
+      return {
+        branch,
+        stationCount: own.length,
+        drawerCount: drawers.length,
+        cashInDrawers: drawers.reduce(
+          (sum, station) => sum.add(expectedByStation.get(station.id) ?? zero),
+          zero,
+        ),
+        overdueCount: drawers.filter(
+          (station) => now.getTime() - station.cashDrawer!.periodStartedAt.getTime() > OVERDUE_MS,
+        ).length,
+        openVariances: open.length,
+        escalated: open.filter((count) => count.countedByRole === AppRole.MANAGER).length,
+        handoverPendingCount: handovers.length,
+        handoverPendingAmount: handovers.reduce(
+          (sum, count) => sum.add(count.handoverAmount ?? zero),
+          zero,
+        ),
+      };
+    });
+
+    const filter = query.filter ?? 'open';
+    const counts = await this.prisma.cashDrawerCount.findMany({
+      where: {
+        branchId: query.branchId ? query.branchId : { in: branchIds },
+        ...(filter === 'all' ? {} : { varianceStatus: { in: OPEN_VARIANCE } }),
+        ...(filter === 'escalated' ? { countedByRole: AppRole.MANAGER } : {}),
+      },
+      orderBy: { countedAt: 'desc' },
+      take: 100,
+      include: { station: { select: { name: true } } },
+    });
+    const names = await this.names(counts.flatMap((count) => this.countActors(count)));
+    const branchName = new Map(branches.map((branch) => [branch.id, branch.name]));
+    const setting = await this.prisma.cashDrawerPolicySetting.findUnique({ where: { chainId } });
+    return {
+      policy: setting ? policyFromRow(setting) : this.policy,
+      policyIsDefault: !setting,
+      defaultPolicy: this.policy,
+      policyUpdatedAt: setting?.updatedAt ?? null,
+      branches: branchViews,
+      counts: counts.map((count) => ({
+        ...this.countView(count, names),
+        branchId: count.branchId,
+        branchName: branchName.get(count.branchId) ?? null,
+        stationName: count.station.name,
+        escalated: count.countedByRole === AppRole.MANAGER,
+      })),
+    };
+  }
+
+  /** Brand Manager đặt chính sách két cho cả chuỗi; áp dụng cho các lần đếm và khoản chi từ lúc lưu. */
+  async ownerUpdatePolicy(
+    user: AuthenticatedUser,
+    chainId: string,
+    dto: UpdateCashDrawerPolicyDto,
+  ) {
+    await this.assertChainOwner(user, chainId);
+    if (dto.recountThreshold < dto.autoAcceptVariance)
+      throw new BadRequestException(
+        'The recount threshold cannot be smaller than the auto-accepted difference',
+      );
+    const data = {
+      blindCount: dto.blindCount,
+      defaultKeep: new Prisma.Decimal(dto.defaultKeep),
+      cashierSpendLimit: new Prisma.Decimal(dto.cashierSpendLimit),
+      autoAcceptVariance: new Prisma.Decimal(dto.autoAcceptVariance),
+      recountThreshold: new Prisma.Decimal(dto.recountThreshold),
+      updatedByOwnerId: user.ownerId,
+    };
+    const saved = await this.prisma.cashDrawerPolicySetting.upsert({
+      where: { chainId },
+      create: { chainId, ...data },
+      update: data,
+    });
+    return {
+      policy: policyFromRow(saved),
+      policyIsDefault: false,
+      policyUpdatedAt: saved.updatedAt,
+    };
+  }
+
+  /** Brand Manager xử lý chênh lệch của bất kỳ lần chốt nào trong chuỗi, kể cả lần Store Manager tự chốt. */
+  async ownerResolve(
+    user: AuthenticatedUser,
+    chainId: string,
+    countId: string,
+    dto: ResolveDrawerCountDto,
+  ) {
+    await this.assertChainOwner(user, chainId);
+    const count = await this.prisma.cashDrawerCount.findFirst({
+      where: { id: countId, station: { branch: { chainId, deletedAt: null } } },
+    });
+    if (!count) throw new NotFoundException('Drawer count not found in this chain');
+    if (!OPEN_VARIANCE.includes(count.varianceStatus))
+      throw new ConflictException('This drawer count has no open variance');
+    const updated = await this.prisma.cashDrawerCount.update({
+      where: { id: count.id },
+      data: {
+        varianceStatus: CashDrawerVarianceStatus.RESOLVED,
+        resolution: dto.resolution as CashDrawerResolution,
+        resolutionNote: dto.note,
+        resolvedAt: new Date(),
+        resolvedById: null,
+        resolvedByOwnerId: user.ownerId,
+      },
+    });
+    const names = await this.names(this.countActors(updated));
     return this.countView(updated, names);
   }
 
   // ───────────── Nội bộ ─────────────
+
+  /** Chính sách của chuỗi chứa chi nhánh; chuỗi chưa đặt thì dùng mặc định. */
+  async policyFor(db: Db, branchId: string): Promise<CashDrawerPolicy> {
+    const branch = await db.branch.findUnique({
+      where: { id: branchId },
+      select: { chainId: true },
+    });
+    if (!branch) return this.policy;
+    const setting = await db.cashDrawerPolicySetting.findUnique({
+      where: { chainId: branch.chainId },
+    });
+    return setting ? policyFromRow(setting) : this.policy;
+  }
+
+  private async assertChainOwner(user: AuthenticatedUser, chainId: string) {
+    if (user.role !== AppRole.OWNER || !user.ownerId)
+      throw new ForbiddenException('Brand Manager required');
+    const assigned = await this.prisma.ownerChainAssignment.count({
+      where: { ownerId: user.ownerId, chainId, chain: { deletedAt: null } },
+    });
+    if (!assigned) throw new NotFoundException('Chain not found');
+  }
+
+  /** Những người có tên trên một lần chốt. */
+  private countActors(count: CashDrawerCount) {
+    return [
+      count.countedByEmployeeId,
+      count.handoverReceivedById,
+      count.resolvedById,
+      count.resolvedByOwnerId,
+    ];
+  }
 
   /** Giao dịch tiền mặt của kỳ hiện tại: [đầu kỳ, until). */
   async period(
@@ -655,18 +851,30 @@ export class CashDrawerService {
       resolution: count.resolution,
       resolutionNote: count.resolutionNote,
       resolvedAt: count.resolvedAt,
-      resolvedByName: count.resolvedById ? (names.get(count.resolvedById) ?? null) : null,
+      resolvedByName: names.get(count.resolvedById ?? count.resolvedByOwnerId ?? '') ?? null,
+      resolvedByBrandManager: count.resolvedByOwnerId !== null,
     };
   }
 
   private async names(ids: Array<string | null | undefined>, db: Db = this.prisma) {
     const unique = [...new Set(ids.filter((id): id is string => Boolean(id)))];
     if (!unique.length) return new Map<string, string>();
-    const employees = await db.employee.findMany({
-      where: { id: { in: unique } },
-      select: { id: true, firstName: true, lastName: true },
-    });
-    return new Map(employees.map((e) => [e.id, `${e.firstName} ${e.lastName}`.trim()]));
+    const [employees, owners] = await Promise.all([
+      db.employee.findMany({
+        where: { id: { in: unique } },
+        select: { id: true, firstName: true, lastName: true },
+      }),
+      db.owner.findMany({
+        where: { id: { in: unique } },
+        select: { id: true, firstName: true, lastName: true },
+      }),
+    ]);
+    return new Map(
+      [...employees, ...owners].map((person) => [
+        person.id,
+        `${person.firstName} ${person.lastName}`.trim(),
+      ]),
+    );
   }
 
   private async station(db: Db, branchId: string, stationId: string) {

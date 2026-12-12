@@ -52,6 +52,10 @@ export const SWAGGER_TAGS = [
     'Store Manager · Cash drawers',
     'Khởi tạo két, nạp tiền lẻ, rút cất két sắt, duyệt khoản chi, nhận tiền nộp về và xử lý chênh lệch.',
   ],
+  [
+    'Brand Manager · Cash drawers',
+    'Chính sách két của chuỗi, tình hình két từng chi nhánh và xử lý chênh lệch được chuyển lên.',
+  ],
   ['Cashier · Payments', 'Cashier thu tiền mặt hoặc tạo thanh toán QR PayOS.'],
   ['Cashier receipt documents', 'PDF biên nhận bất biến để xem lại và in từ lịch sử đơn quầy.'],
   [

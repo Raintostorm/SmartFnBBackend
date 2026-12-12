@@ -3,6 +3,7 @@ import { Transform } from 'class-transformer';
 import {
   IsBoolean,
   IsEnum,
+  IsIn,
   IsInt,
   IsObject,
   IsOptional,
@@ -129,4 +130,53 @@ export class ResolveDrawerCountDto {
   @MinLength(3)
   @MaxLength(500)
   note!: string;
+}
+
+export const OWNER_DRAWER_FILTERS = ['open', 'escalated', 'all'] as const;
+
+export class OwnerDrawerQueryDto {
+  @ApiPropertyOptional({ format: 'uuid', description: 'Chỉ lấy lần chốt của một chi nhánh' })
+  @IsOptional()
+  @IsUUID()
+  branchId?: string;
+
+  @ApiPropertyOptional({
+    enum: OWNER_DRAWER_FILTERS,
+    default: 'open',
+    description:
+      'open: còn chênh lệch chưa xử lý; escalated: lần Store Manager tự chốt, chờ Brand Manager; all: tất cả',
+  })
+  @IsOptional()
+  @IsIn(OWNER_DRAWER_FILTERS)
+  filter?: (typeof OWNER_DRAWER_FILTERS)[number];
+}
+
+export class UpdateCashDrawerPolicyDto {
+  @ApiProperty({ description: 'Thu ngân không thấy số dự kiến trước khi đếm' })
+  @IsBoolean()
+  blindCount!: boolean;
+
+  @ApiProperty({ minimum: 0, description: 'Mức để lại gợi ý khi khởi tạo két' })
+  @IsInt()
+  @Min(0)
+  @Max(MAX_AMOUNT)
+  defaultKeep!: number;
+
+  @ApiProperty({ minimum: 0, description: 'Khoản chi của thu ngân lớn hơn mức này phải chờ duyệt' })
+  @IsInt()
+  @Min(0)
+  @Max(MAX_AMOUNT)
+  cashierSpendLimit!: number;
+
+  @ApiProperty({ minimum: 0, description: 'Lệch trong khoảng ± này thì tự chấp nhận' })
+  @IsInt()
+  @Min(0)
+  @Max(MAX_AMOUNT)
+  autoAcceptVariance!: number;
+
+  @ApiProperty({ minimum: 0, description: 'Lần đếm đầu lệch quá ± này thì phải đếm lại' })
+  @IsInt()
+  @Min(0)
+  @Max(MAX_AMOUNT)
+  recountThreshold!: number;
 }

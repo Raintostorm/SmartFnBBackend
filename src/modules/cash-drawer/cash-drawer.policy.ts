@@ -3,8 +3,8 @@ import { CashDrawerVarianceStatus, Prisma } from '../../generated/prisma/client.
 type MoneyValue = Prisma.Decimal | number | string;
 
 /**
- * Chính sách két tiền mặt. Brand Manager sẽ chỉnh được ở bước sau; hiện là hằng số dùng chung cho mọi chi nhánh.
- * Tiền tính bằng đồng (VND).
+ * Chính sách két tiền mặt của một chuỗi. Brand Manager đặt trong bảng `cash_drawer_policies`;
+ * chuỗi chưa đặt thì dùng `CASH_DRAWER_POLICY`. Tiền tính bằng đồng (VND).
  */
 export interface CashDrawerPolicy {
   blindCount: boolean;
@@ -26,6 +26,23 @@ export const CASH_DRAWER_POLICY: Readonly<CashDrawerPolicy> = {
   /** Lần đếm đầu lệch quá ± này thì thu ngân phải đếm lại một lần. */
   recountThreshold: 10_000,
 };
+
+/** Đổi dòng `cash_drawer_policies` (tiền Decimal) sang chính sách dùng trong code. */
+export function policyFromRow(row: {
+  blindCount: boolean;
+  defaultKeep: MoneyValue;
+  cashierSpendLimit: MoneyValue;
+  autoAcceptVariance: MoneyValue;
+  recountThreshold: MoneyValue;
+}): CashDrawerPolicy {
+  return {
+    blindCount: row.blindCount,
+    defaultKeep: Number(row.defaultKeep),
+    cashierSpendLimit: Number(row.cashierSpendLimit),
+    autoAcceptVariance: Number(row.autoAcceptVariance),
+    recountThreshold: Number(row.recountThreshold),
+  };
+}
 
 /** Mệnh giá tiền mặt Việt Nam đang lưu hành. */
 export const DENOMINATIONS = [
