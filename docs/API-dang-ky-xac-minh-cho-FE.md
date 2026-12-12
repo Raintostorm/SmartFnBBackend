@@ -17,7 +17,7 @@ Tiền tố chung: `/api/v1`. Lỗi có dạng `{ statusCode, code, message, ...
 | POST | `/registration-applications/activation/checkout` | như cũ | như cũ |
 
 ### Submit (multipart/form-data)
-Trường văn bản: `headquartersAddress` (tuỳ chọn, ≤ 500), `businessType` (`ENTERPRISE`|`HOUSEHOLD`), `businessName`, `taxCode`, `representativeName`, `representativeEmail`, `representativePhone`, `requestedPlanId` (gói trả phí), `expectedBranchCount` (1–100), `consent` (`true`), `consentVersion` (lấy từ `requirements`), `turnstileToken` (bắt buộc ở production; mỗi token chỉ dùng một lần, nên làm mới widget sau mỗi lần nộp, kể cả khi lỗi).
+Trường văn bản: `headquartersAddress` (tuỳ chọn, ≤ 500), `businessType` (`ENTERPRISE`|`HOUSEHOLD`), `businessName`, `taxCode`, `representativeName`, `representativeEmail`, `representativePhone`, `requestedPlanId` (gói trả phí), `expectedBranchCount` (1–100), `consent` (`true`), `consentVersion` (lấy từ `requirements`). Không còn captcha: không gửi `turnstileToken` (trường lạ bị từ chối 400).
 Không còn bước xác minh email bằng OTP và không còn `emailTicket`. Giới hạn: tối đa 5 lần nộp mỗi giờ mỗi IP và 3 lần nộp mỗi giờ mỗi email (chỉ tính khi dữ liệu và file hợp lệ); vượt thì `429 TOO_MANY_REQUESTS`.
 Trường file (mỗi loại đúng một file): `BUSINESS_CERT`, `ID_FRONT`, `ID_BACK`. JPG/PNG/PDF, ≤ 5MB.
 Đã bỏ `trialRequested`.
@@ -26,7 +26,6 @@ Trường file (mỗi loại đúng một file): `BUSINESS_CERT`, `ID_FRONT`, `I
 | Mã | HTTP | Ý nghĩa |
 | --- | --- | --- |
 | `TOO_MANY_REQUESTS` | 429 | Vượt giới hạn IP hoặc email |
-| `CAPTCHA_FAILED` / `CAPTCHA_UNAVAILABLE` | 400 / 503 | Turnstile |
 | `CONSENT_VERSION_MISMATCH` | 400 | Phiên bản đồng ý không khớp |
 | `TAX_CODE_INVALID` | 400 | MST sai độ dài theo loại hình |
 | `PLAN_INVALID` | 400 | Gói không tồn tại hoặc miễn phí |

@@ -73,12 +73,6 @@ export class SubmitRegistrationDto {
   @IsString()
   @MaxLength(40)
   consentVersion!: string;
-
-  @ApiPropertyOptional({ description: 'Cloudflare Turnstile response token' })
-  @IsOptional()
-  @IsString()
-  @MaxLength(4096)
-  turnstileToken?: string;
 }
 
 export class TrackingTokenDto {

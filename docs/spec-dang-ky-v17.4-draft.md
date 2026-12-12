@@ -20,7 +20,7 @@ NEEDS_INFO quá 7 ngày ──► EXPIRED           (job hệ thống)
 ## 2. Luồng nghiệp vụ
 
 ### 2.1 Nộp hồ sơ (thay 6.1)
-1. Điền biểu mẫu: loại hình (`ENTERPRISE` | `HOUSEHOLD`), số chi nhánh dự kiến (1–100), MST, gói trả phí mong muốn, thông tin đại diện, đồng ý xử lý dữ liệu cá nhân nhạy cảm, token Turnstile.
+1. Điền biểu mẫu: loại hình (`ENTERPRISE` | `HOUSEHOLD`), số chi nhánh dự kiến (1–100), MST, gói trả phí mong muốn, thông tin đại diện, đồng ý xử lý dữ liệu cá nhân nhạy cảm.
 2. Đính kèm 3 file: `BUSINESS_CERT`, `ID_FRONT`, `ID_BACK` (JPG, PNG hoặc PDF, mỗi file ≤ 5MB).
 3. Hệ thống trả cùng một phản hồi cho nộp mới và nộp trùng email. Gửi email có link theo dõi.
 
@@ -44,7 +44,7 @@ Trang kích hoạt luôn có hai đường: trả tháng đầu, hoặc dùng th
 | BR-96 | Gói mong muốn khi nộp bắt buộc và phải là gói trả phí. Không có `trialRequested`. |
 | BR-97 | Ba file minh chứng bắt buộc khi nộp. Định dạng kiểm bằng magic bytes, không theo đuôi file. Ảnh được mã hoá lại để bỏ EXIF. PDF chứa mã chủ động bị từ chối. |
 | BR-98 | Bắt buộc đồng ý xử lý dữ liệu cá nhân nhạy cảm. Lưu `consentVersion`, `consentAt`, `consentIp`. |
-| BR-99 | Turnstile được kiểm ở server. Thiếu cấu hình ở môi trường phát triển thì bỏ qua và ghi log cảnh báo; ở production thì từ chối. |
+| BR-99 | Đã bỏ: không dùng captcha. Chống lạm dụng dựa vào giới hạn theo IP (BR-100) và theo email (BR-117). |
 | BR-100 | Giới hạn theo IP cho nộp hồ sơ (5 lần mỗi giờ), đếm trong DB. Vượt giới hạn trả 429. |
 | BR-101, BR-102 | Đã bỏ: không còn OTP và vé xác minh email. Bảng `registration_email_otps` và `registration_email_tickets` được giữ lại (không xoá bằng migration); dòng cũ được job bảo trì dọn sau 1 ngày. |
 | BR-117 | Không xác minh email nên giới hạn thêm theo email: tối đa 3 lần nộp mỗi giờ cho cùng một email (đếm theo băm SHA-256 của email, chỉ tính khi dữ liệu và file hợp lệ), vượt thì 429. Mục đích: không dùng form để làm ngập hộp thư người khác. Rủi ro còn lại: nộp trùng email đang có hồ sơ mở sẽ đổi link theo dõi, link cũ trong email của chủ email thật ngừng dùng được. |
@@ -71,7 +71,7 @@ Ngoài phạm vi: xác thực SĐT, eKYC, ảnh chân dung, giấy ATTP, giấy 
 
 | Use case | Thay đổi |
 | --- | --- |
-| UC nộp hồ sơ đăng ký | Thêm 3 file, đồng ý, Turnstile, loại hình, số chi nhánh; bỏ dùng thử |
+| UC nộp hồ sơ đăng ký | Thêm 3 file, đồng ý, loại hình, số chi nhánh; bỏ dùng thử |
 | UC duyệt hồ sơ | Xem file qua link ký, checklist, tranh chấp đồng thời |
 | UC từ chối hồ sơ | Cập nhật có điều kiện |
 | UC yêu cầu bổ sung (mới) | Chọn loại file, ghi chú, email có link theo dõi |
@@ -82,7 +82,7 @@ Ngoài phạm vi: xác thực SĐT, eKYC, ảnh chân dung, giấy ATTP, giấy 
 ## 5. Tiêu chí nghiệm thu
 
 1. Nộp hồ sơ không cần xác minh email; lần nộp thứ 4 trong một giờ cho cùng một email bị từ chối 429, email khác không bị ảnh hưởng.
-2. Nộp thiếu token Turnstile ở production bị từ chối; thiếu cấu hình Turnstile ở production trả 503.
+2. Nộp hồ sơ không cần captcha; lần nộp thứ 6 trong một giờ từ cùng một IP bị từ chối 429.
 3. File sai định dạng (kể cả đổi đuôi) hoặc lớn hơn 5MB bị từ chối; ảnh lưu không còn EXIF.
 4. Nộp hồ sơ thứ hai cùng email khi đang mở nhận phản hồi giống thành công, không tạo hồ sơ mới, không lộ việc email tồn tại.
 5. Người ẩn danh và Brand Manager không xem được file; nhân viên xem được, mỗi lần có một dòng `DOCUMENT_VIEWED`, link hết hạn sau 5 phút.
