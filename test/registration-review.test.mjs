@@ -119,13 +119,13 @@ describe('approving (BR-96)', () => {
 });
 
 describe('rejecting and asking for more information', () => {
-  it('rejecting keeps the reason (BR-04), closes the application and kills the tracking link', async () => {
+  it('rejecting keeps the reason (BR-04), closes the application and keeps the tracking link only to report that it is closed', async () => {
     const { service, applications, audits, outbox } = setup(pending({ trackingTokenHash: 'abc' }));
     await service.rejectRegistrationApplication('app-1', '  Giấy tờ không khớp  ', 'staff-1');
     const row = applications.rows[0];
     assert.equal(row.status, 'REJECTED');
     assert.equal(row.rejectionReason, 'Giấy tờ không khớp');
-    assert.equal(row.trackingTokenHash, null);
+    assert.equal(row.trackingTokenHash, 'abc');
     assert.ok(row.closedAt instanceof Date);
     assert.equal(audits.rows[0].note, 'Giấy tờ không khớp');
     assert.equal(outbox.rows[0].template, 'REGISTRATION_APPLICATION_REJECTED');
@@ -168,7 +168,7 @@ describe('cancelling (applicant)', () => {
     assert.deepEqual(await service.cancelRegistration('app-1', { type: 'APPLICANT' }), { cancelled: true });
     assert.deepEqual(calls, ['cancel']);
     assert.equal(applications.rows[0].status, 'CANCELLED');
-    assert.equal(applications.rows[0].trackingTokenHash, null);
+    assert.equal(applications.rows[0].trackingTokenHash, 'track');
     assert.equal(checkouts.rows[0].status, 'FAILED');
     assert.equal(audits.rows[0].actorType, 'APPLICANT');
     assert.equal(audits.rows[0].actorUserId, null);

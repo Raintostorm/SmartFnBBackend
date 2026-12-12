@@ -700,7 +700,7 @@ export class PlatformAdminService {
     await tx.passwordSetupToken.create({ data: { userId: user.id, tokenHash: this.hashToken(setupToken), expiresAt: setupExpiresAt } });
     const email = await tx.emailOutbox.create({ data: { recipient: user.email, subject: 'Thiết lập tài khoản Brand Manager Smart F&B', template: 'OWNER_ACCOUNT_CREATED', payload: { businessName: application.businessName, employeeName: application.representativeName, loginEmail: user.email, setupTokenEncrypted: this.emails.sealSetupToken(setupToken), setupPath: '/setup-password', expiresAt: setupExpiresAt.toISOString() } } });
     // The tracking link dies with the application (BR-95); the activation link stays so reopening it shows ALREADY_ACTIVATED.
-    await tx.registrationApplication.update({ where: { id: application.id }, data: { status: 'ACTIVATED', activatedAt: now, closedAt: now, trackingTokenHash: null, approvedChainId: chain.id, ownerUserId: user.id } });
+    await tx.registrationApplication.update({ where: { id: application.id }, data: { status: 'ACTIVATED', activatedAt: now, closedAt: now, approvedChainId: chain.id, ownerUserId: user.id } });
     // BR-06: activation is audited for both ways (trial or first month paid), also when nobody is logged in.
     await this.audit(tx, {
       actorType: actor.type,
@@ -734,7 +734,6 @@ export class PlatformAdminService {
           reviewedById: adminUserId,
           reviewedAt: now,
           closedAt: now,
-          trackingTokenHash: null,
         },
       });
       if (result.count === 0) return null;
@@ -811,7 +810,7 @@ export class PlatformAdminService {
       const now = new Date();
       const result = await tx.registrationApplication.updateMany({
         where: { id, status: { in: ['PENDING', 'NEEDS_INFO', 'APPROVED'] } },
-        data: { status: 'CANCELLED', closedAt: now, trackingTokenHash: null, needsInfoTypes: Prisma.DbNull, needsInfoNote: null, needsInfoExpiresAt: null },
+        data: { status: 'CANCELLED', closedAt: now, needsInfoTypes: Prisma.DbNull, needsInfoNote: null, needsInfoExpiresAt: null },
       });
       if (result.count === 0) return null;
       await tx.registrationCheckout.updateMany({ where: { applicationId: id, status: 'PENDING' }, data: { status: 'FAILED' } });

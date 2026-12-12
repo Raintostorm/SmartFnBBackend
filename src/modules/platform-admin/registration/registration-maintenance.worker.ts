@@ -89,7 +89,7 @@ export class RegistrationMaintenanceWorker implements OnModuleInit, OnModuleDest
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${application.id}))`;
         const result = await tx.registrationApplication.updateMany({
           where: { id: application.id, status: 'NEEDS_INFO', needsInfoExpiresAt: { lte: now } },
-          data: { status: 'EXPIRED', closedAt: now, trackingTokenHash: null },
+          data: { status: 'EXPIRED', closedAt: now },
         });
         if (result.count !== 1) return null;
         await tx.platformSupportAction.create({

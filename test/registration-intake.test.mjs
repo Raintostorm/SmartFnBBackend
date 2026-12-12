@@ -197,7 +197,7 @@ describe('applicant tracking link', () => {
     await assert.rejects(() => service.getTracking('z'.repeat(43)), (e) => code(e) === 'INVALID');
     for (const status of ['REJECTED', 'ACTIVATED', 'CANCELLED', 'EXPIRED']) {
       app.status = status;
-      await assert.rejects(() => service.getTracking(token), (e) => e.getStatus() === 404 && code(e) === 'INVALID', status);
+      await assert.rejects(() => service.getTracking(token), (e) => e.getStatus() === 410 && code(e) === 'TRACKING_CLOSED' && e.getResponse().status === status, status);
     }
   });
 

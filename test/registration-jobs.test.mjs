@@ -38,7 +38,7 @@ describe('NEEDS_INFO expiry job', () => {
     assert.equal(await worker.expireNeedsInfo(), 1);
     const byId = Object.fromEntries(applications.rows.map((row) => [row.id, row]));
     assert.equal(byId.late.status, 'EXPIRED');
-    assert.equal(byId.late.trackingTokenHash, null);
+    assert.ok(byId.late.trackingTokenHash, 'kept so the link can say the application expired');
     assert.ok(byId.late.closedAt instanceof Date);
     assert.equal(byId.soon.status, 'NEEDS_INFO');
     assert.equal(byId.pending.status, 'PENDING');

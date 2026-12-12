@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, GoneException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '../../../generated/prisma/client.js';
 import { PrismaService } from '../../../database/prisma.service.js';
@@ -169,8 +169,10 @@ export class RegistrationIntakeService {
       where: { trackingTokenHash: hashToken(token) },
       include: { requestedPlan: { select: { id: true, code: true, name: true, monthlyPrice: true } } },
     });
-    if (!application || !(OPEN_STATUSES as readonly string[]).includes(application.status)) {
-      throw new NotFoundException(apiError('INVALID', 'Liên kết theo dõi không hợp lệ hoặc đã hết hiệu lực.'));
+    if (!application) throw new NotFoundException(apiError('INVALID', 'Liên kết theo dõi không hợp lệ hoặc đã hết hiệu lực.'));
+    if (!(OPEN_STATUSES as readonly string[]).includes(application.status)) {
+      // The link still identifies the application but serves nothing; the holder only learns that it is closed and how.
+      throw new GoneException(apiError('TRACKING_CLOSED', 'Hồ sơ đã kết thúc nên liên kết theo dõi không còn dùng được.', { status: application.status }));
     }
     return application;
   }

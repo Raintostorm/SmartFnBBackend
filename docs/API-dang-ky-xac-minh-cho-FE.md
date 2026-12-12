@@ -38,7 +38,8 @@ Trường file (mỗi loại đúng một file): `BUSINESS_CERT`, `ID_FRONT`, `I
 | `DOCUMENT_TOO_LARGE` | 413 | > 5MB |
 | `DOCUMENT_FORMAT` / `DOCUMENT_UNSAFE` / `DOCUMENT_DIMENSIONS` | 400 | Sai định dạng, PDF có mã chủ động, ảnh quá lớn |
 | `DOCUMENT_NOT_REQUESTED` | 400 | Bổ sung loại file không được yêu cầu |
-| `INVALID` (tracking) | 404 | Link theo dõi sai hoặc đã vô hiệu |
+| `INVALID` (tracking) | 404 | Link theo dõi sai hoặc đã được thay bằng link mới hơn |
+| `TRACKING_CLOSED` | 410 | Hồ sơ đã ở trạng thái cuối; body có `status` (`ACTIVATED`, `REJECTED`, `CANCELLED`, `EXPIRED`). Link không trả dữ liệu nào khác |
 | `NOT_NEEDS_INFO` | 409 | Bổ sung khi hồ sơ không ở `NEEDS_INFO` |
 | `INVALID` / `EXPIRED` / `ALREADY_ACTIVATED` / `CANCELLED` (activation) | 404 / 410 / 409 / 410 | Trạng thái link kích hoạt |
 | `TRIAL_ALREADY_USED` | 409 | BR-68 |
