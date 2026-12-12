@@ -61,6 +61,9 @@ services:
         sync: false
       - key: EMAIL_FROM
         sync: false
+      # Registration captcha (Cloudflare Turnstile secret). Required in production: without it the submit endpoint answers 503 CAPTCHA_UNAVAILABLE.
+      - key: TURNSTILE_SECRET_KEY
+        sync: false
       # OW-12: Qwen local performs OCR and structures the reviewable menu draft.
       # Render needs a reachable, authenticated HTTPS gateway ending in /v1.
       - key: AI_BASE_URL
