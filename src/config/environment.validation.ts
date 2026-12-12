@@ -46,6 +46,9 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
   ).toLowerCase();
   const paymentExpiryJobIntervalMs = Number(config.PAYMENT_EXPIRY_JOB_INTERVAL_MS ?? 60_000);
   const paymentExpiryBatchSize = Number(config.PAYMENT_EXPIRY_BATCH_SIZE ?? 100);
+  const registrationJobsEnabledValue = String(config.REGISTRATION_JOBS_ENABLED ?? 'true').toLowerCase();
+  const registrationJobsIntervalMs = Number(config.REGISTRATION_JOBS_INTERVAL_MS ?? 5 * 60_000);
+  const turnstileSecretKey = String(config.TURNSTILE_SECRET_KEY ?? '').trim();
   const unpaidOrderCleanupEnabledValue = String(config.UNPAID_ORDER_CLEANUP_ENABLED ?? 'true').toLowerCase();
   const unpaidOrderCleanupIntervalMs = Number(config.UNPAID_ORDER_CLEANUP_INTERVAL_MS ?? 5 * 60_000);
   const unpaidOrderTtlMinutes = Number(config.UNPAID_ORDER_TTL_MINUTES ?? 30);
@@ -65,6 +68,13 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
   ).toLowerCase();
   const receiptStorageProvider = String(config.RECEIPT_STORAGE_PROVIDER ?? 'local').toLowerCase();
   const assetStorageProvider = String(config.ASSET_STORAGE_PROVIDER ?? 'local').toLowerCase();
+
+  if (registrationJobsEnabledValue !== 'true' && registrationJobsEnabledValue !== 'false') {
+    throw new Error('REGISTRATION_JOBS_ENABLED must be true or false.');
+  }
+  if (!Number.isInteger(registrationJobsIntervalMs) || registrationJobsIntervalMs < 10_000) {
+    throw new Error('REGISTRATION_JOBS_INTERVAL_MS must be an integer of at least 10000.');
+  }
 
   if (!validEnvironments.has(nodeEnv)) {
     throw new Error('NODE_ENV must be development, test, or production.');
@@ -243,6 +253,9 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     EMAIL_PROVIDER: emailProvider,
     EMAIL_API_KEY: emailApiKey,
     EMAIL_FROM: emailFrom,
+    REGISTRATION_JOBS_ENABLED: registrationJobsEnabledValue === 'true',
+    REGISTRATION_JOBS_INTERVAL_MS: registrationJobsIntervalMs,
+    TURNSTILE_SECRET_KEY: turnstileSecretKey,
     PAYMENT_EXPIRY_JOB_ENABLED: paymentExpiryJobEnabledValue === 'true',
     PAYMENT_EXPIRY_JOB_INTERVAL_MS: paymentExpiryJobIntervalMs,
     PAYMENT_EXPIRY_BATCH_SIZE: paymentExpiryBatchSize,

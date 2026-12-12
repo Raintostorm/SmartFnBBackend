@@ -18,6 +18,7 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateNested,
 } from 'class-validator';
 import {
   RegistrationApplicationStatus,
@@ -26,59 +27,6 @@ import {
 
 /** Vietnamese tax code (MST): 10 digits, or 13 digits with an optional dash before the branch suffix. */
 export const VN_TAX_CODE = /^\d{10}(-?\d{3})?$/;
-
-export class SubmitRegistrationApplicationDto {
-  @ApiProperty({ example: 'Smart F&B Company', maxLength: 150 })
-  @IsString()
-  @MinLength(2)
-  @MaxLength(150)
-  businessName!: string;
-
-  @ApiPropertyOptional({
-    example: '0312345678',
-    description: 'Vietnamese tax code: 10 digits, or 13 digits (0312345678-001 or 0312345678001)',
-  })
-  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))
-  @IsOptional()
-  @IsString()
-  @Matches(VN_TAX_CODE, { message: 'taxCode must be 10 or 13 digits (e.g. 0312345678 or 0312345678-001)' })
-  taxCode?: string;
-
-  @ApiProperty({ example: 'Nguyen Van An', maxLength: 150 })
-  @IsString()
-  @MinLength(2)
-  @MaxLength(150)
-  representativeName!: string;
-
-  @ApiProperty({ example: 'owner@example.com' })
-  @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? value.trim().toLowerCase() : value,
-  )
-  @IsEmail()
-  @MaxLength(255)
-  representativeEmail!: string;
-
-  @ApiProperty({ example: '+84901234567' })
-  @IsString()
-  @Matches(/^\+?[0-9]{8,15}$/, { message: 'representativePhone must contain 8 to 15 digits' })
-  representativePhone!: string;
-
-  @ApiPropertyOptional({ maxLength: 500 })
-  @IsOptional()
-  @IsString()
-  @MaxLength(500)
-  headquartersAddress?: string;
-
-  @ApiPropertyOptional({ format: 'uuid' })
-  @IsOptional()
-  @IsUUID()
-  requestedPlanId?: string;
-
-  @ApiPropertyOptional({ description: 'Choose the 14-day Basic trial instead of a paid plan' })
-  @IsOptional()
-  @IsBoolean()
-  trialRequested?: boolean;
-}
 
 export class PaginationQueryDto {
   @ApiPropertyOptional({ default: 1, minimum: 1 })
@@ -108,7 +56,22 @@ export class ListRegistrationApplicationsQueryDto extends PaginationQueryDto {
   status?: RegistrationApplicationStatus;
 }
 
+/** BR-96: the reviewer confirms every check before approving; all five must be true. */
+export class ApprovalChecklistDto {
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() mstActive?: boolean;
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() businessNameMatches?: boolean;
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() representativeMatchesId?: boolean;
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() idCardValid?: boolean;
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() noDuplicateConcern?: boolean;
+}
+
 export class ApproveRegistrationApplicationDto {
+  @ApiProperty({ type: ApprovalChecklistDto, description: 'All five items must be true (mstActive, businessNameMatches, representativeMatchesId, idCardValid, noDuplicateConcern)' })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ApprovalChecklistDto)
+  checklist?: ApprovalChecklistDto;
+
   @ApiPropertyOptional({ format: 'uuid', description: 'Overrides the requested plan' })
   @IsOptional()
   @IsUUID()

@@ -260,6 +260,26 @@ enum RegistrationApplicationStatus {
   APPROVED
   ACTIVATED
   REJECTED
+  NEEDS_INFO
+  CANCELLED
+  EXPIRED
+}
+
+enum RegistrationBusinessType {
+  ENTERPRISE
+  HOUSEHOLD
+}
+
+enum RegistrationDocumentType {
+  BUSINESS_CERT
+  ID_FRONT
+  ID_BACK
+}
+
+enum SupportActorType {
+  USER
+  APPLICANT
+  SYSTEM
 }
 
 enum BusinessSubscriptionStatus {
@@ -707,6 +727,22 @@ model RegistrationApplication {
   activationSentAt    DateTime?                     @map("activation_sent_at") @db.Timestamptz(6)
   /// Last time the current activation link was opened on the public activation page.
   activationLastOpenedAt DateTime?                  @map("activation_last_opened_at") @db.Timestamptz(6)
+  businessType        RegistrationBusinessType      @default(ENTERPRISE) @map("business_type")
+  /// Null only for applications submitted before v17.4.
+  expectedBranchCount Int?                          @map("expected_branch_count")
+  /// Tax code digits without the 3-digit branch suffix (10 or 12 digits): BR-68 trial ledger key.
+  taxCodeKey          String?                       @map("tax_code_key") @db.VarChar(20)
+  consentVersion      String?                       @map("consent_version") @db.VarChar(40)
+  consentAt           DateTime?                     @map("consent_at") @db.Timestamptz(6)
+  consentIp           String?                       @map("consent_ip") @db.VarChar(64)
+  /// Applicant tracking link (BR-95): only the SHA-256 hash is stored; rotated whenever a new link is emailed.
+  trackingTokenHash   String?                       @unique @map("tracking_token_hash") @db.VarChar(64)
+  needsInfoTypes      Json?                         @map("needs_info_types")
+  needsInfoNote       String?                       @map("needs_info_note") @db.VarChar(1000)
+  needsInfoAt         DateTime?                     @map("needs_info_at") @db.Timestamptz(6)
+  needsInfoExpiresAt  DateTime?                     @map("needs_info_expires_at") @db.Timestamptz(6)
+  /// When the application reached a final state (rejected, cancelled, expired, activated): starts the 30-day document retention.
+  closedAt            DateTime?                     @map("closed_at") @db.Timestamptz(6)
   status              RegistrationApplicationStatus @default(PENDING)
   rejectionReason     String?                       @map("rejection_reason") @db.VarChar(1000)
   reviewedById        String?                       @map("reviewed_by_id") @db.Uuid
@@ -720,6 +756,7 @@ model RegistrationApplication {
   approvedPlan        ServicePlan?            @relation("ApprovedRegistrationPlan", fields: [approvedPlanId], references: [id], onDelete: SetNull)
   activationCheckouts RegistrationCheckout[]
   supportActions      PlatformSupportAction[]
+  documents           RegistrationDocument[]
   reviewedBy          User?                   @relation("RegistrationReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
   approvedChain       RestaurantChain?        @relation(fields: [approvedChainId], references: [id], onDelete: SetNull)
   ownerUser           User?                   @relation("RegistrationOwnerUser", fields: [ownerUserId], references: [id], onDelete: SetNull)
@@ -727,7 +764,78 @@ model RegistrationApplication {
   @@index([status, createdAt])
   @@index([businessName])
   @@index([representativeEmail])
+  @@index([status, needsInfoExpiresAt])
+  @@index([status, closedAt])
   @@map("registration_applications")
+}
+
+model RegistrationDocument {
+  id            String                   @id @default(uuid()) @db.Uuid
+  applicationId String                   @map("application_id") @db.Uuid
+  type          RegistrationDocumentType
+  /// 1 for the first upload; a supplement creates the next version and marks the old one superseded.
+  version       Int                      @default(1)
+  /// Random private-storage key (never contains the original file name).
+  storageKey    String                   @unique @map("storage_key") @db.VarChar(200)
+  mimeType      String                   @map("mime_type") @db.VarChar(50)
+  sizeBytes     Int                      @map("size_bytes")
+  checksum      String                   @db.VarChar(64)
+  uploadedAt    DateTime                 @default(now()) @map("uploaded_at") @db.Timestamptz(6)
+  supersededAt  DateTime?                @map("superseded_at") @db.Timestamptz(6)
+  deletedAt     DateTime?                @map("deleted_at") @db.Timestamptz(6)
+
+  application RegistrationApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@unique([applicationId, type, version])
+  @@index([applicationId, supersededAt])
+  @@map("registration_documents")
+}
+
+model RegistrationEmailOtp {
+  id         String    @id @default(uuid()) @db.Uuid
+  email      String    @db.VarChar(255)
+  codeHash   String    @map("code_hash") @db.VarChar(64)
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(6)
+  attempts   Int       @default(0)
+  consumedAt DateTime? @map("consumed_at") @db.Timestamptz(6)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([email, createdAt])
+  @@map("registration_email_otps")
+}
+
+model RegistrationEmailTicket {
+  id        String    @id @default(uuid()) @db.Uuid
+  email     String    @db.VarChar(255)
+  tokenHash String    @unique @map("token_hash") @db.VarChar(64)
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([email, createdAt])
+  @@map("registration_email_tickets")
+}
+
+/// Per-IP counters for the public registration endpoints (same pattern as PasswordResetAttempt).
+model RegistrationIpAttempt {
+  id        String   @id @default(uuid()) @db.Uuid
+  ipAddress String   @map("ip_address") @db.VarChar(64)
+  kind      String   @db.VarChar(20)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([ipAddress, kind, createdAt])
+  @@map("registration_ip_attempts")
+}
+
+/// BR-68: one free trial per normalised tax code, ever. The unique key makes the check race-safe.
+model TrialTaxCodeUsage {
+  id            String   @id @default(uuid()) @db.Uuid
+  taxCodeKey    String   @unique @map("tax_code_key") @db.VarChar(20)
+  chainId       String?  @map("chain_id") @db.Uuid
+  applicationId String?  @map("application_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@map("trial_tax_code_usages")
 }
 
 model ServicePlan {
@@ -795,7 +903,9 @@ model RegistrationCheckout {
 
 model PlatformSupportAction {
   id            String   @id @default(uuid()) @db.Uuid
-  actorUserId   String   @map("actor_user_id") @db.Uuid
+  /// Null when the actor is the applicant (tracking/activation link) or the system (webhook, jobs).
+  actorUserId   String?  @map("actor_user_id") @db.Uuid
+  actorType     SupportActorType @default(USER) @map("actor_type")
   applicationId String?  @map("application_id") @db.Uuid
   chainId       String?  @map("chain_id") @db.Uuid
   action        String   @db.VarChar(80)
@@ -803,7 +913,7 @@ model PlatformSupportAction {
   details       Json?
   createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  actor       User                     @relation("PlatformSupportActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+  actor       User?                    @relation("PlatformSupportActor", fields: [actorUserId], references: [id], onDelete: Restrict)
   application RegistrationApplication? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
   chain       RestaurantChain?         @relation(fields: [chainId], references: [id], onDelete: SetNull)
 
