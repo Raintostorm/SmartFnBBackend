@@ -300,6 +300,7 @@ export class CounterPaymentSettlementService {
             method: payment.method,
             source: ledgerSource,
             occurredAt: now,
+            stationId: payment.stationId,
           });
         for (const item of order.items) {
           await tx.orderItem.update({
