@@ -7,9 +7,7 @@ Tiền tố chung: `/api/v1`. Lỗi có dạng `{ statusCode, code, message, ...
 | Method | Đường dẫn | Request | Response |
 | --- | --- | --- | --- |
 | GET | `/public/service-plans` | không | danh sách gói trả phí đang bán kèm `monthlyPrice` (dùng cho ô chọn gói; không có gói dùng thử) |
-| GET | `/registration-applications/requirements` | không | `consentVersion`, `businessTypes`, quy tắc MST, `expectedBranchCount {min,max}`, `documents {required, formats, maxBytes}`, `otp {length, expiresInSeconds, resendAfterSeconds}` |
-| POST | `/registration-applications/otp/send` | JSON `{ email, turnstileToken }` (token Turnstile bắt buộc ở production; mỗi token chỉ dùng một lần, nên làm mới widget trước khi nộp hồ sơ) | luôn `{ sent: true, resendAfterSeconds: 60, expiresInSeconds: 600 }` |
-| POST | `/registration-applications/otp/verify` | JSON `{ email, code }` | `{ ticket, expiresAt }` (vé 30 phút, dùng một lần) |
+| GET | `/registration-applications/requirements` | không | `consentVersion`, `businessTypes`, quy tắc MST, `expectedBranchCount {min,max}`, `documents {required, formats, maxBytes}` |
 | POST | `/registration-applications` | multipart (xem dưới) | 201 `{ received: true, message }` (giống nhau cho nộp mới và nộp trùng) |
 | GET | `/registration-applications/tracking?token=` | query `token` | trạng thái, thông tin cơ bản, loại minh chứng đã nộp, ghi chú yêu cầu bổ sung (không có file, không có link file) |
 | POST | `/registration-applications/tracking/supplement` | multipart: `token` + đúng các file được yêu cầu | hồ sơ trở về `PENDING` |
@@ -19,17 +17,16 @@ Tiền tố chung: `/api/v1`. Lỗi có dạng `{ statusCode, code, message, ...
 | POST | `/registration-applications/activation/checkout` | như cũ | như cũ |
 
 ### Submit (multipart/form-data)
-Trường văn bản: `headquartersAddress` (tuỳ chọn, ≤ 500), `businessType` (`ENTERPRISE`|`HOUSEHOLD`), `businessName`, `taxCode`, `representativeName`, `representativeEmail`, `representativePhone`, `requestedPlanId` (gói trả phí), `expectedBranchCount` (1–100), `consent` (`true`), `consentVersion` (lấy từ `requirements`), `emailTicket`, `turnstileToken`.
+Trường văn bản: `headquartersAddress` (tuỳ chọn, ≤ 500), `businessType` (`ENTERPRISE`|`HOUSEHOLD`), `businessName`, `taxCode`, `representativeName`, `representativeEmail`, `representativePhone`, `requestedPlanId` (gói trả phí), `expectedBranchCount` (1–100), `consent` (`true`), `consentVersion` (lấy từ `requirements`), `turnstileToken` (bắt buộc ở production; mỗi token chỉ dùng một lần, nên làm mới widget sau mỗi lần nộp, kể cả khi lỗi).
+Không còn bước xác minh email bằng OTP và không còn `emailTicket`. Giới hạn: tối đa 5 lần nộp mỗi giờ mỗi IP và 3 lần nộp mỗi giờ mỗi email (chỉ tính khi dữ liệu và file hợp lệ); vượt thì `429 TOO_MANY_REQUESTS`.
 Trường file (mỗi loại đúng một file): `BUSINESS_CERT`, `ID_FRONT`, `ID_BACK`. JPG/PNG/PDF, ≤ 5MB.
 Đã bỏ `trialRequested`.
 
 ### Mã lỗi công khai
 | Mã | HTTP | Ý nghĩa |
 | --- | --- | --- |
-| `OTP_INVALID` | 400 | OTP sai, hết hạn hoặc đã bị khoá (không phân biệt) |
 | `TOO_MANY_REQUESTS` | 429 | Vượt giới hạn IP hoặc email |
 | `CAPTCHA_FAILED` / `CAPTCHA_UNAVAILABLE` | 400 / 503 | Turnstile |
-| `EMAIL_TICKET_INVALID` | 400 | Vé thiếu, sai email, hết hạn hoặc đã dùng |
 | `CONSENT_VERSION_MISMATCH` | 400 | Phiên bản đồng ý không khớp |
 | `TAX_CODE_INVALID` | 400 | MST sai độ dài theo loại hình |
 | `PLAN_INVALID` | 400 | Gói không tồn tại hoặc miễn phí |

@@ -27,30 +27,6 @@ const lower = ({ value }: { value: unknown }) => (typeof value === 'string' ? va
 /** Multipart fields arrive as strings. */
 const toBoolean = ({ value }: { value: unknown }) => (value === 'true' || value === true ? true : value === 'false' || value === false ? false : value);
 
-export class RegistrationEmailDto {
-  @ApiProperty({ example: 'owner@example.com' })
-  @Transform(lower)
-  @IsEmail()
-  @MaxLength(255)
-  email!: string;
-}
-
-/** Sending a code is behind the same captcha as the submit step. */
-export class SendRegistrationOtpDto extends RegistrationEmailDto {
-  @ApiPropertyOptional({ description: 'Cloudflare Turnstile token (skipped only outside production when no secret is configured)' })
-  @IsOptional()
-  @IsString()
-  @MaxLength(2048)
-  turnstileToken?: string;
-}
-
-export class VerifyRegistrationOtpDto extends RegistrationEmailDto {
-  @ApiProperty({ example: '123456' })
-  @Transform(trim)
-  @Matches(/^\d{6}$/, { message: 'code must be 6 digits' })
-  code!: string;
-}
-
 /** Submitted as multipart/form-data together with the files BUSINESS_CERT, ID_FRONT and ID_BACK. */
 export class SubmitRegistrationDto {
   @ApiProperty({ maxLength: 150 }) @Transform(trim) @IsString() @MinLength(2) @MaxLength(150) businessName!: string;
@@ -97,12 +73,6 @@ export class SubmitRegistrationDto {
   @IsString()
   @MaxLength(40)
   consentVersion!: string;
-
-  @ApiProperty({ description: 'Ticket returned by POST /registration-applications/otp/verify for the same email' })
-  @IsString()
-  @MinLength(32)
-  @MaxLength(128)
-  emailTicket!: string;
 
   @ApiPropertyOptional({ description: 'Cloudflare Turnstile response token' })
   @IsOptional()

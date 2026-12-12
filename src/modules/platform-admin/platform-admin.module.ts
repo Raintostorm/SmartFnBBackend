@@ -16,7 +16,6 @@ import { RegistrationIntakeController, RegistrationDocumentFilesController } fro
 import { RegistrationIntakeService } from './registration/registration-intake.service.js';
 import { RegistrationIpLimitService } from './registration/registration-ip-limit.service.js';
 import { RegistrationMaintenanceWorker } from './registration/registration-maintenance.worker.js';
-import { RegistrationOtpService } from './registration/registration-otp.service.js';
 import { TurnstileService } from './registration/turnstile.service.js';
 
 @Module({
@@ -38,7 +37,6 @@ import { TurnstileService } from './registration/turnstile.service.js';
     RegistrationIntakeService,
     RegistrationIpLimitService,
     RegistrationMaintenanceWorker,
-    RegistrationOtpService,
     TurnstileService,
   ],
   exports: [PlatformAdminService],
