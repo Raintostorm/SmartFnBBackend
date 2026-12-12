@@ -20,6 +20,6 @@ import { RefundPdfService } from './refund-pdf.service.js';
     RefundDocumentsService,
     RefundPdfService,
   ],
-  exports: [ReceiptDocumentsService, RefundDocumentsService],
+  exports: [ReceiptDocumentsService, RefundDocumentsService, ReceiptStorageService],
 })
 export class ReceiptDocumentsModule {}

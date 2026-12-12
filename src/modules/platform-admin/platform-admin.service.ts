@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  GoneException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -25,12 +26,12 @@ import type {
   ListRegistrationApplicationsQueryDto,
   PaginationQueryDto,
   RenewSubscriptionDto,
-  SubmitRegistrationApplicationDto,
   SubscriptionStatusReasonDto,
   UpdateServicePlanDto,
 } from './dto/platform-admin.dto.js';
 import { countUsage, effectiveLimits } from '../subscription/subscription-usage.js';
 import { SubscriptionScheduleService } from '../subscription/subscription-schedule.service.js';
+import { APPROVAL_CHECKLIST_KEYS, NEEDS_INFO_TTL_MS, TRACKING_PATH, apiError, taxCodeKeyFromStored } from './registration/registration-rules.js';
 
 const servicePlanSelect = {
   id: true,
@@ -88,31 +89,6 @@ export class PlatformAdminService {
     private readonly schedule: SubscriptionScheduleService,
   ) {}
 
-  async submitRegistrationApplication(dto: SubmitRegistrationApplicationDto) {
-    if (dto.trialRequested && dto.requestedPlanId) throw new BadRequestException('Choose either trial or a paid plan');
-    if (!dto.trialRequested && !dto.requestedPlanId) throw new BadRequestException('Choose trial or a paid plan');
-    const plan = dto.trialRequested
-      ? await this.getTrialPlan()
-      : await this.getActivePlan(dto.requestedPlanId!);
-    if (!dto.trialRequested && (plan.code === 'TRIAL' || plan.monthlyPrice.lte(0))) {
-      throw new BadRequestException('Choose an active paid plan');
-    }
-
-    return this.prisma.registrationApplication.create({
-      data: {
-        applicationCode: this.generateCode('APP'),
-        businessName: dto.businessName.trim(),
-        taxCode: dto.taxCode?.trim(),
-        representativeName: dto.representativeName.trim(),
-        representativeEmail: dto.representativeEmail.trim().toLowerCase(),
-        representativePhone: dto.representativePhone.trim(),
-        headquartersAddress: dto.headquartersAddress?.trim(),
-        requestedPlanId: plan.id,
-      },
-      include: { requestedPlan: { select: servicePlanSelect } },
-    });
-  }
-
   async listRegistrationApplications(query: ListRegistrationApplicationsQueryDto) {
     const search = query.search?.trim();
     const where: Prisma.RegistrationApplicationWhereInput = {
@@ -140,7 +116,26 @@ export class PlatformAdminService {
       }),
       this.prisma.registrationApplication.count({ where }),
     ]);
-    return this.paginate(items, total, query.page, query.limit);
+    return this.paginate(items.map((item) => this.withoutSecrets(item)), total, query.page, query.limit);
+  }
+
+  /** Token hashes never leave the server, not even to staff. */
+  private withoutSecrets<T extends { activationTokenHash?: unknown; trackingTokenHash?: unknown }>(application: T): Omit<T, 'activationTokenHash' | 'trackingTokenHash'> {
+    const { activationTokenHash: _a, trackingTokenHash: _t, ...rest } = application;
+    return rest;
+  }
+
+  /** Delivery state of the latest activation email per recipient (retries are done by the maintenance worker). */
+  private async activationEmailStatuses(recipients: string[]) {
+    const out = new Map<string, { status: string; attempts: number; lastError: string | null; sentAt: Date | null }>();
+    if (recipients.length === 0) return out;
+    const rows = await this.prisma.emailOutbox.findMany({
+      where: { template: 'REGISTRATION_ACTIVATION', recipient: { in: recipients } },
+      orderBy: { createdAt: 'desc' },
+      select: { recipient: true, status: true, attempts: true, lastError: true, sentAt: true },
+    });
+    for (const row of rows) if (!out.has(row.recipient)) out.set(row.recipient, { status: row.status, attempts: row.attempts, lastError: row.lastError, sentAt: row.sentAt });
+    return out;
   }
 
   /**
@@ -174,6 +169,7 @@ export class PlatformAdminService {
       this.prisma.registrationApplication.count({ where }),
     ]);
     const now = Date.now();
+    const emailStatuses = await this.activationEmailStatuses(rows.map((row) => row.representativeEmail));
     const items = rows.map(({ activationCheckouts, ...row }) => {
       const sentAt = row.activationSentAt;
       // The link is valid for seven days. Use its issue time for QR filtering even if email delivery
@@ -186,6 +182,8 @@ export class PlatformAdminService {
         ...row,
         activationSentAt: sentAt,
         linkExpired: !row.activationExpiresAt || row.activationExpiresAt.getTime() <= now,
+        emailDeliveryStatus: emailStatuses.get(row.representativeEmail)?.status ?? null,
+        emailDelivery: emailStatuses.get(row.representativeEmail) ?? null,
         firstPeriodQr: {
           created: !!qr,
           createdAt: qr?.createdAt ?? null,
@@ -206,7 +204,9 @@ export class PlatformAdminService {
         requestedPlan: { select: servicePlanSelect },
         approvedPlan: { select: servicePlanSelect },
         activationCheckouts: { orderBy: { createdAt: 'desc' }, take: 1 },
-        supportActions: { orderBy: { createdAt: 'desc' }, take: 20, select: { id: true, action: true, note: true, createdAt: true, actor: { select: { email: true } } } },
+        supportActions: { orderBy: { createdAt: 'desc' }, take: 20, select: { id: true, action: true, actorType: true, note: true, createdAt: true, actor: { select: { email: true } } } },
+        // Metadata only: files and links are served through the audited view-link endpoint (BR-97).
+        documents: { where: { supersededAt: null }, orderBy: { type: 'asc' }, select: { id: true, type: true, version: true, mimeType: true, sizeBytes: true, uploadedAt: true, deletedAt: true } },
         reviewedBy: { select: { id: true, email: true } },
         ownerUser: {
           select: {
@@ -234,7 +234,13 @@ export class PlatformAdminService {
     if (!application) {
       throw new NotFoundException('Registration application not found');
     }
-    return { ...application, taxCodeMatches: await this.taxCodeMatches(application) };
+    const emailStatuses = application.status === 'APPROVED' ? await this.activationEmailStatuses([application.representativeEmail]) : new Map<string, { status: string; attempts: number; lastError: string | null; sentAt: Date | null }>();
+    return {
+      ...this.withoutSecrets(application),
+      taxCodeMatches: await this.taxCodeMatches(application),
+      emailDeliveryStatus: application.status === 'APPROVED' ? emailStatuses.get(application.representativeEmail)?.status ?? null : null,
+      emailDelivery: application.status === 'APPROVED' ? emailStatuses.get(application.representativeEmail) ?? null : null,
+    };
   }
 
   /**
@@ -260,6 +266,39 @@ export class PlatformAdminService {
     return { applications, businesses };
   }
 
+  /** Creates an audit row (BR-06). `actorUserId` is empty when the applicant or the system acts. */
+  private audit(
+    tx: Prisma.TransactionClient,
+    entry: { actorType?: 'USER' | 'APPLICANT' | 'SYSTEM'; actorUserId?: string | null; applicationId?: string; chainId?: string; action: string; note: string; details?: Prisma.InputJsonValue },
+  ) {
+    return tx.platformSupportAction.create({
+      data: {
+        actorType: entry.actorType ?? 'USER',
+        actorUserId: entry.actorUserId ?? null,
+        applicationId: entry.applicationId,
+        chainId: entry.chainId,
+        action: entry.action,
+        note: entry.note,
+        details: entry.details,
+      },
+    });
+  }
+
+  /** Someone else handled the application first: tell the loser who and what state (BR-96). */
+  async alreadyHandled(id: string) {
+    const current = await this.prisma.registrationApplication.findUnique({
+      where: { id },
+      select: { status: true, reviewedAt: true, reviewedBy: { select: { email: true } } },
+    });
+    if (!current) return new NotFoundException('Registration application not found');
+    const by = current.reviewedBy?.email ?? null;
+    return new ConflictException(apiError(
+      'ALREADY_HANDLED',
+      by ? `Hồ sơ đã được ${by} xử lý (trạng thái ${current.status}).` : `Hồ sơ không còn ở trạng thái chờ duyệt (${current.status}).`,
+      { status: current.status, handledBy: by, handledAt: current.reviewedAt },
+    ));
+  }
+
   async approveRegistrationApplication(
     id: string,
     dto: ApproveRegistrationApplicationDto,
@@ -270,7 +309,11 @@ export class PlatformAdminService {
       throw new NotFoundException('Registration application not found');
     }
     if (application.status !== 'PENDING') {
-      throw new ConflictException('Only a pending application can be approved');
+      throw await this.alreadyHandled(id);
+    }
+    const missing = APPROVAL_CHECKLIST_KEYS.filter((key) => dto.checklist?.[key] !== true);
+    if (missing.length > 0) {
+      throw new BadRequestException(apiError('CHECKLIST_INCOMPLETE', 'Cần xác nhận đủ checklist trước khi duyệt hồ sơ.', { missing }));
     }
 
     if (application.requestedPlanId && dto.planId && dto.planId !== application.requestedPlanId) {
@@ -279,7 +322,7 @@ export class PlatformAdminService {
     const planId = application.requestedPlanId ?? dto.planId;
     if (!planId) throw new BadRequestException('Select a service plan before approval');
     const plan = await this.getActivePlan(planId);
-    if (plan.code === 'TRIAL' && !application.requestedPlanId) throw new BadRequestException('Trial must be chosen by the applicant');
+    if (plan.code === 'TRIAL' || plan.monthlyPrice.lte(0)) throw new BadRequestException('Approve a paid plan: the free trial is chosen by the applicant on the activation page');
     const duplicateUser = await this.prisma.user.count({
       where: { OR: [{ email: application.representativeEmail }, { phone: application.representativePhone }] },
     });
@@ -290,49 +333,79 @@ export class PlatformAdminService {
     const token = randomBytes(32).toString('base64url');
     const now = new Date();
     const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60_000);
+    const checklist = Object.fromEntries(APPROVAL_CHECKLIST_KEYS.map((key) => [key, true]));
     const email = await this.prisma.$transaction(async (tx) => {
+      // Conditional on the current state: two reviewers clicking at once cannot both win.
       const updated = await tx.registrationApplication.updateMany({
         where: { id, status: 'PENDING' },
         data: { status: 'APPROVED', approvedPlanId: plan.id, reviewedById: adminUserId, reviewedAt: now, rejectionReason: null, activationTokenHash: this.hashToken(token), activationExpiresAt: expiresAt, activationSentAt: null, activationLastOpenedAt: null },
       });
-      if (updated.count !== 1) throw new ConflictException('Application was already reviewed');
-      // BR-06: review decisions are audited with actor, time and the approved plan.
-      await tx.platformSupportAction.create({ data: { actorUserId: adminUserId, applicationId: id, action: 'APPROVE_APPLICATION', note: dto.note?.trim() || 'Duyệt hồ sơ đăng ký', details: { fromStatus: 'PENDING', toStatus: 'APPROVED', planId: plan.id, activationExpiresAt: expiresAt.toISOString() } } });
+      if (updated.count !== 1) return null;
+      // BR-06: review decisions are audited with actor, time, the approved plan and the checklist snapshot (BR-96).
+      await this.audit(tx, { actorUserId: adminUserId, applicationId: id, action: 'APPROVE_APPLICATION', note: dto.note?.trim() || 'Duyệt hồ sơ đăng ký', details: { fromStatus: 'PENDING', toStatus: 'APPROVED', planId: plan.id, activationExpiresAt: expiresAt.toISOString(), checklist } });
       return tx.emailOutbox.create({ data: {
         recipient: application.representativeEmail,
         subject: 'Kích hoạt doanh nghiệp Smart F&B',
         template: 'REGISTRATION_ACTIVATION',
-        payload: { businessName: application.businessName, employeeName: application.representativeName, setupTokenEncrypted: this.emails.sealSetupToken(token), setupPath: '/activate', expiresAt: expiresAt.toISOString(), planName: plan.name },
+        payload: { businessName: application.businessName, employeeName: application.representativeName, setupTokenEncrypted: this.emails.sealSetupToken(token), setupPath: '/activate', expiresAt: expiresAt.toISOString(), planName: plan.name, monthlyPrice: Number(plan.monthlyPrice) },
       } });
     });
+    if (!email) throw await this.alreadyHandled(id);
     await this.emails.deliver(email.id);
 
     return this.getRegistrationApplication(id);
+  }
+
+  /** BR-68: false once the normalised tax code has had a free trial (any business, ever). */
+  private async isTrialAvailable(application: { taxCodeKey: string | null; taxCode: string | null }, db: Pick<PrismaService, 'trialTaxCodeUsage'> = this.prisma) {
+    const key = application.taxCodeKey ?? taxCodeKeyFromStored(application.taxCode);
+    if (!key) return true;
+    return (await db.trialTaxCodeUsage.findUnique({ where: { taxCodeKey: key }, select: { id: true } })) === null;
   }
 
   async getActivation(token: string) {
     const application = await this.findActivation(token);
     // PS-01 / 30.3: Platform Staff sees when the current link was last opened. Best effort only.
     await this.prisma.registrationApplication.updateMany({ where: { id: application.id, activationTokenHash: this.hashToken(token) }, data: { activationLastOpenedAt: new Date() } }).catch(() => undefined);
-    return { businessName: application.businessName, representativeEmail: application.representativeEmail, approvedPlan: application.approvedPlan, expiresAt: application.activationExpiresAt, trialAvailable: application.approvedPlan?.code === 'TRIAL' || (!application.requestedPlanId && application.approvedPlan?.code === 'BASIC'), activationMode: application.approvedPlan?.code === 'TRIAL' ? 'TRIAL' : application.requestedPlanId ? 'PAID' : 'LEGACY' };
+    const trialAvailable = await this.isTrialAvailable(application);
+    return {
+      businessName: application.businessName,
+      representativeEmail: application.representativeEmail,
+      approvedPlan: application.approvedPlan,
+      expiresAt: application.activationExpiresAt,
+      // Both ways to activate are always offered; the trial button is hidden when the tax code already had one (BR-68).
+      options: { paid: true, trial: trialAvailable },
+      trialAvailable,
+      trialUnavailableReason: trialAvailable ? null : 'TAX_CODE_ALREADY_TRIED',
+      trialDays: 14,
+    };
   }
 
   async activateTrial(token: string) {
     const application = await this.findActivation(token);
-    if (application.approvedPlan?.code !== 'TRIAL' && !(application.requestedPlanId == null && application.approvedPlan?.code === 'BASIC')) throw new BadRequestException('Trial was not selected for this application');
     const trialPlan = await this.getTrialPlan();
     const emailId = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${application.id}))`;
       const fresh = await tx.registrationApplication.findUniqueOrThrow({ where: { id: application.id } });
-      if (fresh.status !== 'APPROVED' || fresh.activationTokenHash !== this.hashToken(token) || fresh.approvedPlanId !== application.approvedPlanId || !fresh.activationExpiresAt || fresh.activationExpiresAt <= new Date()) throw new ConflictException('Activation link is expired or already used');
+      if (fresh.status !== 'APPROVED' || fresh.activationTokenHash !== this.hashToken(token) || fresh.approvedPlanId !== application.approvedPlanId || !fresh.activationExpiresAt || fresh.activationExpiresAt <= new Date()) throw new ConflictException(apiError('ACTIVATION_INVALID', 'Activation link is expired or already used'));
       const checkout = await tx.registrationCheckout.findFirst({
         where: { applicationId: fresh.id, status: { in: ['PENDING', 'PAID', 'NEEDS_REVIEW'] } },
       });
       if (checkout) throw new ConflictException('Hồ sơ đã có giao dịch thanh toán. Vui lòng kiểm tra giao dịch trước khi kích hoạt.');
-      return this.provisionRegistration(tx, fresh, trialPlan, true);
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      // BR-68 inside the activation transaction; the unique key on the ledger also stops two concurrent activations.
+      if (!(await this.isTrialAvailable(fresh, tx))) throw this.trialAlreadyUsed();
+      return this.provisionRegistration(tx, fresh, trialPlan, true, { type: 'APPLICANT' });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).catch(async (error: unknown) => {
+      // A concurrent activation with the same tax code can win the unique ledger key between our check and insert.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && (error.code === 'P2002' || error.code === 'P2034') && !(await this.isTrialAvailable(application))) throw this.trialAlreadyUsed();
+      throw error;
+    });
     const emailStatus = await this.emails.deliver(emailId);
     return { emailStatus, activated: true, loginEmail: application.representativeEmail };
+  }
+
+  private trialAlreadyUsed() {
+    return new ConflictException(apiError('TRIAL_ALREADY_USED', 'Mã số thuế này đã từng dùng thử. Vui lòng chọn thanh toán tháng đầu.'));
   }
 
   async createActivationCheckout(token: string) {
@@ -448,7 +521,7 @@ export class PlatformAdminService {
         return null;
       }
       const plan = await tx.servicePlan.findUniqueOrThrow({ where: { id: fresh.planId } });
-      const sentEmailId = await this.provisionRegistration(tx, application, plan, false);
+      const sentEmailId = await this.provisionRegistration(tx, application, plan, false, { type: 'SYSTEM' });
       await tx.registrationCheckout.update({ where: { id: fresh.id }, data: { status: 'PAID', paidAt: new Date() } });
       return sentEmailId;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable  }).catch(async error => {
@@ -481,7 +554,7 @@ export class PlatformAdminService {
           throw new ConflictException('Registration state changed; this invoice cannot be confirmed manually');
         }
         const plan = await tx.servicePlan.findUniqueOrThrow({ where: { id: checkout.planId } });
-        const ownerEmailId = await this.provisionRegistration(tx, application, plan, false);
+        const ownerEmailId = await this.provisionRegistration(tx, application, plan, false, { type: 'USER', userId: actorUserId });
         const now = new Date();
         await tx.registrationCheckout.update({
           where: { id: checkout.id },
@@ -511,6 +584,7 @@ export class PlatformAdminService {
   async changeApprovedPlan(id: string, planId: string, note: string, actorUserId: string) {
     if (note.trim().length < 3) throw new BadRequestException('Nhập ghi chú yêu cầu ít nhất 3 ký tự');
     const plan = await this.getActivePlan(planId);
+    if (plan.code === 'TRIAL' || plan.monthlyPrice.lte(0)) throw new BadRequestException('Chọn một gói trả phí. Dùng thử do người nộp chọn ở trang kích hoạt.');
     const token = randomBytes(32).toString('base64url');
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60_000);
     const emailId = await this.prisma.$transaction(async (tx) => {
@@ -521,7 +595,7 @@ export class PlatformAdminService {
       if (checkout) throw new ConflictException('Hồ sơ đã tạo hóa đơn kỳ đầu. Sau khi kích hoạt, có thể đăng ký đổi gói cho kỳ kế tiếp.');
       if (application.approvedPlanId === planId) throw new BadRequestException('Chọn gói khác với gói đã duyệt');
       await tx.registrationApplication.update({ where: { id }, data: { approvedPlanId: planId, activationTokenHash: this.hashToken(token), activationExpiresAt: expiresAt, activationSentAt: null, activationLastOpenedAt: null } });
-      await tx.platformSupportAction.create({ data: { actorUserId, applicationId: id, action: 'CHANGE_APPROVED_PLAN', note: note.trim(), details: { fromPlanId: application.approvedPlanId, toPlanId: planId } } });
+      await tx.platformSupportAction.create({ data: { actorUserId, actorType: 'USER', applicationId: id, action: 'CHANGE_APPROVED_PLAN', note: note.trim(), details: { fromPlanId: application.approvedPlanId, toPlanId: planId } } });
       const email = await tx.emailOutbox.create({ data: { recipient: application.representativeEmail, subject: 'Cập nhật gói kích hoạt Smart F&B', template: 'REGISTRATION_ACTIVATION', payload: { businessName: application.businessName, employeeName: application.representativeName, setupTokenEncrypted: this.emails.sealSetupToken(token), setupPath: '/activate', expiresAt: expiresAt.toISOString(), planName: plan.name } } });
       return email.id;
     });
@@ -575,13 +649,26 @@ export class PlatformAdminService {
     return this.getRegistrationApplication(id);
   }
 
+  /**
+   * Resolves an activation link. Failures carry a stable `code` so the web can show the right page:
+   * INVALID (unknown), EXPIRED (past 7 days), ALREADY_ACTIVATED, CANCELLED.
+   */
   private async findActivation(token: string, allowActivated = false) {
     const application = await this.prisma.registrationApplication.findUnique({ where: { activationTokenHash: this.hashToken(token) }, include: { approvedPlan: { select: servicePlanSelect } } });
-    if (!application || (application.status !== 'APPROVED' && !(allowActivated && application.status === 'ACTIVATED')) || !application.activationExpiresAt || application.activationExpiresAt <= new Date()) throw new NotFoundException('Activation link is invalid or expired');
+    if (!application) throw new NotFoundException(apiError('INVALID', 'Liên kết kích hoạt không hợp lệ.'));
+    if (application.status === 'ACTIVATED') {
+      if (allowActivated) return application;
+      throw new ConflictException(apiError('ALREADY_ACTIVATED', 'Doanh nghiệp đã được kích hoạt. Vui lòng đăng nhập.'));
+    }
+    if (application.status === 'CANCELLED') throw new GoneException(apiError('CANCELLED', 'Hồ sơ đã được hủy.'));
+    if (application.status !== 'APPROVED') throw new NotFoundException(apiError('INVALID', 'Liên kết kích hoạt không hợp lệ.'));
+    if (!application.activationExpiresAt || application.activationExpiresAt <= new Date()) {
+      throw new GoneException(apiError('EXPIRED', 'Liên kết kích hoạt đã hết hạn. Vui lòng liên hệ nền tảng để được gửi lại.'));
+    }
     return application;
   }
 
-  private async provisionRegistration(tx: Prisma.TransactionClient, application: { id: string; businessName: string; representativeName: string; representativeEmail: string; representativePhone: string; taxCode: string | null; headquartersAddress: string | null; reviewedById: string | null }, plan: { id: string; monthlyPrice: Prisma.Decimal }, trial: boolean): Promise<string> {
+  private async provisionRegistration(tx: Prisma.TransactionClient, application: { id: string; businessName: string; representativeName: string; representativeEmail: string; representativePhone: string; taxCode: string | null; taxCodeKey?: string | null; headquartersAddress: string | null; reviewedById: string | null }, plan: { id: string; monthlyPrice: Prisma.Decimal }, trial: boolean, actor: { type: 'USER' | 'APPLICANT' | 'SYSTEM'; userId?: string } = { type: 'SYSTEM' }): Promise<string> {
     const ownerRole = await tx.role.findUnique({ where: { code: AppRole.OWNER } });
     if (!ownerRole) throw new ConflictException('OWNER role is not configured');
     const now = new Date();
@@ -605,9 +692,25 @@ export class PlatformAdminService {
     });
     await tx.subscriptionPeriod.updateMany({ where: { subscriptionId: subscription.id, startsAt: now }, data: { appliedAt: now } });
     await tx.businessSubscriptionEvent.create({ data: { subscriptionId: subscription.id, type: SubscriptionEventType.CREATED, toPlanId: plan.id, changedById: application.reviewedById, note: trial ? 'Basic trial chosen during activation' : 'First month paid through platform PayOS' } });
+    if (trial) {
+      // BR-68 ledger: one trial per tax code, enforced by the unique key even under concurrency.
+      const key = application.taxCodeKey ?? taxCodeKeyFromStored(application.taxCode);
+      if (key) await tx.trialTaxCodeUsage.create({ data: { taxCodeKey: key, chainId: chain.id, applicationId: application.id } });
+    }
     await tx.passwordSetupToken.create({ data: { userId: user.id, tokenHash: this.hashToken(setupToken), expiresAt: setupExpiresAt } });
     const email = await tx.emailOutbox.create({ data: { recipient: user.email, subject: 'Thiết lập tài khoản Brand Manager Smart F&B', template: 'OWNER_ACCOUNT_CREATED', payload: { businessName: application.businessName, employeeName: application.representativeName, loginEmail: user.email, setupTokenEncrypted: this.emails.sealSetupToken(setupToken), setupPath: '/setup-password', expiresAt: setupExpiresAt.toISOString() } } });
-    await tx.registrationApplication.update({ where: { id: application.id }, data: { status: 'ACTIVATED', activatedAt: now, approvedChainId: chain.id, ownerUserId: user.id } });
+    // The tracking link dies with the application (BR-95); the activation link stays so reopening it shows ALREADY_ACTIVATED.
+    await tx.registrationApplication.update({ where: { id: application.id }, data: { status: 'ACTIVATED', activatedAt: now, closedAt: now, trackingTokenHash: null, approvedChainId: chain.id, ownerUserId: user.id } });
+    // BR-06: activation is audited for both ways (trial or first month paid), also when nobody is logged in.
+    await this.audit(tx, {
+      actorType: actor.type,
+      actorUserId: actor.userId ?? null,
+      applicationId: application.id,
+      chainId: chain.id,
+      action: trial ? 'ACTIVATE_TRIAL' : 'ACTIVATE_PAID',
+      note: trial ? 'Kích hoạt dùng thử 14 ngày gói Cơ bản' : 'Kích hoạt sau khi thanh toán tháng đầu',
+      details: { planId: plan.id, expiresAt: expiresAt.toISOString() },
+    });
     return email.id;
   }
 
@@ -622,23 +725,20 @@ export class PlatformAdminService {
   async rejectRegistrationApplication(id: string, reason: string, adminUserId: string) {
     const rejectionReason = reason.trim();
     const emailId = await this.prisma.$transaction(async (transaction) => {
+      const now = new Date();
       const result = await transaction.registrationApplication.updateMany({
         where: { id, status: 'PENDING' },
         data: {
           status: 'REJECTED',
           rejectionReason,
           reviewedById: adminUserId,
-          reviewedAt: new Date(),
+          reviewedAt: now,
+          closedAt: now,
+          trackingTokenHash: null,
         },
       });
-      if (result.count === 0) {
-        const exists = await transaction.registrationApplication.count({ where: { id } });
-        if (exists === 0) {
-          throw new NotFoundException('Registration application not found');
-        }
-        throw new ConflictException('Only a pending application can be rejected');
-      }
-      await transaction.platformSupportAction.create({ data: { actorUserId: adminUserId, applicationId: id, action: 'REJECT_APPLICATION', note: rejectionReason, details: { fromStatus: 'PENDING', toStatus: 'REJECTED' } } });
+      if (result.count === 0) return null;
+      await this.audit(transaction, { actorUserId: adminUserId, applicationId: id, action: 'REJECT_APPLICATION', note: rejectionReason, details: { fromStatus: 'PENDING', toStatus: 'REJECTED' } });
 
       const application = await transaction.registrationApplication.findUniqueOrThrow({
         where: { id },
@@ -664,8 +764,70 @@ export class PlatformAdminService {
       });
       return email.id;
     });
+    if (!emailId) throw await this.alreadyHandled(id);
     await this.emails.deliver(emailId);
     return this.getRegistrationApplication(id);
+  }
+
+  /** Staff asks for specific evidence again: PENDING → NEEDS_INFO (BR-96). The tracking link is rotated so the email can carry it. */
+  async requestRegistrationInfo(id: string, documentTypes: string[], note: string, actorUserId: string) {
+    const text = note.trim();
+    if (text.length < 3) throw new BadRequestException('Nhập ghi chú yêu cầu ít nhất 3 ký tự');
+    const token = randomBytes(32).toString('base64url');
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + NEEDS_INFO_TTL_MS);
+    const emailId = await this.prisma.$transaction(async (tx) => {
+      const result = await tx.registrationApplication.updateMany({
+        where: { id, status: 'PENDING' },
+        data: { status: 'NEEDS_INFO', needsInfoTypes: documentTypes, needsInfoNote: text, needsInfoAt: now, needsInfoExpiresAt: expiresAt, reviewedById: actorUserId, reviewedAt: now, trackingTokenHash: this.hashToken(token) },
+      });
+      if (result.count === 0) return null;
+      await this.audit(tx, { actorUserId, applicationId: id, action: 'REQUEST_INFO', note: text, details: { fromStatus: 'PENDING', toStatus: 'NEEDS_INFO', documentTypes, expiresAt: expiresAt.toISOString() } });
+      const application = await tx.registrationApplication.findUniqueOrThrow({ where: { id }, select: { applicationCode: true, businessName: true, representativeName: true, representativeEmail: true } });
+      const email = await tx.emailOutbox.create({ data: {
+        recipient: application.representativeEmail,
+        subject: 'Hồ sơ đăng ký Smart F&B cần bổ sung',
+        template: 'REGISTRATION_NEEDS_INFO',
+        payload: { applicationCode: application.applicationCode, businessName: application.businessName, representativeName: application.representativeName, setupTokenEncrypted: this.emails.sealSetupToken(token), setupPath: TRACKING_PATH, expiresAt: expiresAt.toISOString(), documentTypes, noteText: text },
+      } });
+      return email.id;
+    });
+    if (!emailId) throw await this.alreadyHandled(id);
+    await this.emails.deliver(emailId);
+    return this.getRegistrationApplication(id);
+  }
+
+  /**
+   * Cancels an open application (PENDING, NEEDS_INFO or APPROVED). For an approved one the activation link dies
+   * and a waiting PayOS QR is cancelled first, with the same logic as resending the activation link.
+   */
+  async cancelRegistration(id: string, actor: { type: 'APPLICANT' | 'USER'; userId?: string }, note = 'Người nộp hồ sơ tự hủy') {
+    const pending = await this.prisma.registrationCheckout.findFirst({ where: { applicationId: id, status: 'PENDING' }, orderBy: { createdAt: 'desc' } });
+    if (pending) await this.retireRegistrationQr(pending);
+    const emailId = await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${id}))`;
+      const recorded = await tx.registrationCheckout.findFirst({ where: { applicationId: id, status: { in: ['PAID', 'NEEDS_REVIEW'] } }, select: { id: true } });
+      if (recorded) throw new ConflictException(apiError('PAYMENT_RECORDED', 'Đã ghi nhận thanh toán cho hồ sơ này nên không thể hủy. Vui lòng liên hệ hỗ trợ.'));
+      const now = new Date();
+      const result = await tx.registrationApplication.updateMany({
+        where: { id, status: { in: ['PENDING', 'NEEDS_INFO', 'APPROVED'] } },
+        data: { status: 'CANCELLED', closedAt: now, trackingTokenHash: null, needsInfoTypes: Prisma.DbNull, needsInfoNote: null, needsInfoExpiresAt: null },
+      });
+      if (result.count === 0) return null;
+      await tx.registrationCheckout.updateMany({ where: { applicationId: id, status: 'PENDING' }, data: { status: 'FAILED' } });
+      await this.audit(tx, { actorType: actor.type, actorUserId: actor.userId ?? null, applicationId: id, action: 'CANCEL_APPLICATION', note, details: { toStatus: 'CANCELLED' } });
+      const application = await tx.registrationApplication.findUniqueOrThrow({ where: { id }, select: { applicationCode: true, businessName: true, representativeName: true, representativeEmail: true } });
+      const email = await tx.emailOutbox.create({ data: {
+        recipient: application.representativeEmail,
+        subject: 'Hồ sơ đăng ký Smart F&B đã được hủy',
+        template: 'REGISTRATION_CANCELLED',
+        payload: { applicationCode: application.applicationCode, businessName: application.businessName, representativeName: application.representativeName },
+      } });
+      return email.id;
+    });
+    if (!emailId) throw new ConflictException(apiError('NOT_CANCELLABLE', 'Hồ sơ không còn ở trạng thái có thể hủy.'));
+    await this.emails.deliver(emailId);
+    return { cancelled: true };
   }
 
   listServicePlans() {

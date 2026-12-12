@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { Prisma } from '../dist/generated/prisma/client.js';
 import { validateEnvironment } from '../dist/config/environment.validation.js';
 import { PlatformAdminService } from '../dist/modules/platform-admin/platform-admin.service.js';
 import { EmailOutboxService } from '../dist/modules/email/email-outbox.service.js';
@@ -59,7 +60,7 @@ describe('Owner approval email', () => {
       },
       servicePlan: {
         findFirst: async () => ({
-          id: 'basic', code: 'BASIC', name: 'Basic', monthlyPrice: 299000,
+          id: 'basic', code: 'BASIC', name: 'Basic', monthlyPrice: new Prisma.Decimal(299000),
           isActive: true,
           maxBranches: 2,
           maxAccounts: 10,
@@ -69,6 +70,7 @@ describe('Owner approval email', () => {
         }),
       },
       user: { count: async () => 0 },
+      emailOutbox: { findMany: async () => [] },
       $transaction: async (work) => {
         const result = await work(transaction);
         committed = true;
@@ -86,7 +88,7 @@ describe('Owner approval email', () => {
     const service = new PlatformAdminService(prisma, { hash: async () => 'hash' }, emails);
     const result = await service.approveRegistrationApplication(
       'application-1',
-      { subscriptionMonths: 1 },
+      { subscriptionMonths: 1, checklist: { mstActive: true, businessNameMatches: true, representativeMatchesId: true, idCardValid: true, noDuplicateConcern: true } },
       'admin-1',
     );
     assert.equal(result.status, 'APPROVED');
