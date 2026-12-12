@@ -2216,6 +2216,8 @@ model CashDrawerPolicySetting {
   cashierSpendLimit  Decimal  @map("cashier_spend_limit") @db.Decimal(14, 2)
   autoAcceptVariance Decimal  @map("auto_accept_variance") @db.Decimal(14, 2)
   recountThreshold   Decimal  @map("recount_threshold") @db.Decimal(14, 2)
+  /// Dự kiến trong két dưới mức này thì báo "sắp hết tiền lẻ".
+  minChangeFloat     Decimal  @default(200000) @map("min_change_float") @db.Decimal(14, 2)
   updatedByOwnerId   String?  @map("updated_by_owner_id") @db.Uuid
   updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 

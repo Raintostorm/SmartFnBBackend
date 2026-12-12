@@ -12,6 +12,7 @@ export interface CashDrawerPolicy {
   cashierSpendLimit: number;
   autoAcceptVariance: number;
   recountThreshold: number;
+  minChangeFloat: number;
 }
 
 export const CASH_DRAWER_POLICY: Readonly<CashDrawerPolicy> = {
@@ -25,6 +26,8 @@ export const CASH_DRAWER_POLICY: Readonly<CashDrawerPolicy> = {
   autoAcceptVariance: 5_000,
   /** Lần đếm đầu lệch quá ± này thì thu ngân phải đếm lại một lần. */
   recountThreshold: 10_000,
+  /** Dự kiến trong két dưới mức này thì báo thu ngân và Store Manager "sắp hết tiền lẻ". */
+  minChangeFloat: 200_000,
 };
 
 /** Đổi dòng `cash_drawer_policies` (tiền Decimal) sang chính sách dùng trong code. */
@@ -34,6 +37,7 @@ export function policyFromRow(row: {
   cashierSpendLimit: MoneyValue;
   autoAcceptVariance: MoneyValue;
   recountThreshold: MoneyValue;
+  minChangeFloat: MoneyValue;
 }): CashDrawerPolicy {
   return {
     blindCount: row.blindCount,
@@ -41,6 +45,7 @@ export function policyFromRow(row: {
     cashierSpendLimit: Number(row.cashierSpendLimit),
     autoAcceptVariance: Number(row.autoAcceptVariance),
     recountThreshold: Number(row.recountThreshold),
+    minChangeFloat: Number(row.minChangeFloat),
   };
 }
 

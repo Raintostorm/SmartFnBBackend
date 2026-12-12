@@ -342,6 +342,16 @@ describe('Cash drawer per counter', () => {
     await assert.rejects(service.cashierView(manager, STATION), (error) => error.getStatus() === 403);
   });
 
+  it('warns when the drawer cannot give the change, without revealing the balance', async () => {
+    const { service } = await setup();
+    // Dự kiến 545k (500k + 85k − 40k).
+    assert.deepEqual(await service.cashierChangeCheck(cashier, STATION, 141_000), { enough: true, lowFloat: false });
+    assert.deepEqual(await service.cashierChangeCheck(cashier, STATION, 600_000), { enough: false, lowFloat: false });
+    const fresh = new CashDrawerService(fakeDb());
+    assert.deepEqual(await fresh.cashierChangeCheck(cashier, STATION, 141_000), { enough: null, lowFloat: false });
+    await assert.rejects(service.cashierChangeCheck(manager, STATION, 1_000), (error) => error.getStatus() === 403);
+  });
+
   it('refuses a count before the Store Manager sets up the drawer', async () => {
     const service = new CashDrawerService(fakeDb());
     const view = await service.cashierView(cashier, STATION);
@@ -360,6 +370,7 @@ describe('Cash drawer for the Brand Manager', () => {
     cashierSpendLimit: 200_000,
     autoAcceptVariance: 2_000,
     recountThreshold: 20_000,
+    minChangeFloat: 300_000,
   };
 
   it('applies the chain policy to every counter of the chain', async () => {
@@ -380,6 +391,7 @@ describe('Cash drawer for the Brand Manager', () => {
     const view = await service.cashierView(cashier, STATION);
     assert.equal(view.policy.cashierSpendLimit, 200_000);
     assert.equal(view.expected.toNumber(), 545_000, 'blind count is off for this chain');
+    assert.equal(view.lowFloat, false);
     const { needsApproval } = await service.cashierMovement(cashier, {
       stationId: STATION,
       type: 'CASH_OUT',
@@ -388,6 +400,19 @@ describe('Cash drawer for the Brand Manager', () => {
       note: 'Sửa máy xay',
     });
     assert.equal(needsApproval, false, 'within the chain limit');
+    // 545k − 150k = 395k: vẫn trên mức 300k; thêm khoản chi 100k thì xuống 295k.
+    await service.cashierMovement(cashier, {
+      stationId: STATION,
+      type: 'CASH_OUT',
+      reason: 'OPERATING',
+      amount: 100_000,
+      note: 'Mua đá',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal((await service.cashierView(cashier, STATION)).lowFloat, true);
+    const overview = await service.ownerOverview(owner, CHAIN, {});
+    assert.equal(overview.branches[0].lowFloatCount, 1);
+    assert.equal((await service.managerOverview(manager)).drawers[0].lowFloat, true);
   });
 
   it('lets the Brand Manager resolve a count the Store Manager made', async () => {

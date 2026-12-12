@@ -17,6 +17,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import {
   CashierDrawerMovementDto,
+  ChangeCheckQueryDto,
   CashierDrawerQueryDto,
   CloseDrawerCountDto,
   CreateDrawerMovementDto,
@@ -46,6 +47,16 @@ export class CashierCashDrawerController {
   })
   view(@CurrentUser() user: AuthenticatedUser, @Query() query: CashierDrawerQueryDto) {
     return this.drawers.cashierView(user, query.stationId);
+  }
+
+  @Get('change-check')
+  @ApiOperation({
+    summary: 'Whether the drawer likely holds enough cash to give this change',
+    description:
+      'Compares the change with the expected cash before this payment. Returns only yes/no so blind count still hides the balance; enough is null when the counter has no drawer.',
+  })
+  changeCheck(@CurrentUser() user: AuthenticatedUser, @Query() query: ChangeCheckQueryDto) {
+    return this.drawers.cashierChangeCheck(user, query.stationId, query.amount);
   }
 
   @Post('movements')
