@@ -97,7 +97,8 @@ export class RegistrationDocumentFilesController {
     response.setHeader('Content-Disposition', 'inline');
     response.setHeader('Cache-Control', 'private, no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
-    response.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    // A sandboxed frame makes the browser's PDF viewer refuse to render, so PDFs (already scanned for active content) get a CSP without it.
+    response.setHeader('Content-Security-Policy', file.mimeType === 'application/pdf' ? "default-src 'none'; style-src 'unsafe-inline'; object-src 'self'" : "default-src 'none'; sandbox");
     response.send(file.data);
   }
 }

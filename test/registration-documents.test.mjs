@@ -137,3 +137,20 @@ describe('staff view link (BR-97)', () => {
     await assert.rejects(() => service.readSigned(document.id, far, service.sign(document.id, far)), (e) => e.getStatus() === 404, 'a link valid for an hour is refused');
   });
 });
+
+describe('signed file route headers', () => {
+  it('serves images sandboxed and PDFs without the sandbox so the viewer can render them', async () => {
+    const { RegistrationDocumentFilesController } = await import('../dist/modules/platform-admin/registration/registration-intake.controller.js');
+    const send = async (mimeType) => {
+      const headers = {};
+      const controller = new RegistrationDocumentFilesController({ readSigned: async () => ({ data: Buffer.from('x'), mimeType }) });
+      await controller.file('id', 1, 'sig', { setHeader: (k, v) => { headers[k] = v; }, send: () => {} });
+      return headers;
+    };
+    assert.match((await send('image/png'))['Content-Security-Policy'], /sandbox/);
+    const pdf = await send('application/pdf');
+    assert.doesNotMatch(pdf['Content-Security-Policy'], /sandbox/);
+    assert.equal(pdf['X-Content-Type-Options'], 'nosniff');
+    assert.equal(pdf['Cache-Control'], 'private, no-store');
+  });
+});
