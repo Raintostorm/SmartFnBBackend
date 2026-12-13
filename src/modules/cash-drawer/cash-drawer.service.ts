@@ -76,6 +76,7 @@ export interface DrawerActivity {
   amount: Prisma.Decimal;
   at: Date;
   actorName: string | null;
+  orderId: string | null;
   orderCode: string | null;
   callNumber: number | null;
   reason: CashDrawerReason | null;
@@ -742,7 +743,7 @@ export class CashDrawerService {
         },
         orderBy: { occurredAt: 'desc' },
         include: {
-          order: { select: { orderCode: true, callNumber: true } },
+          order: { select: { id: true, orderCode: true, callNumber: true } },
           payment: { select: { processedById: true } },
           refund: { select: { completedByEmployeeId: true } },
         },
@@ -793,6 +794,7 @@ export class CashDrawerService {
           amount: entry.amount,
           at: entry.occurredAt,
           actorName: actorId ? (names.get(actorId) ?? null) : null,
+          orderId: entry.order?.id ?? null,
           orderCode: entry.order?.orderCode ?? null,
           callNumber: entry.order?.callNumber ?? null,
           reason: null,
@@ -842,6 +844,7 @@ export class CashDrawerService {
       amount: m.amount,
       at: m.effectiveAt ?? m.createdAt,
       actorName: names.get(m.requestedByEmployeeId) ?? null,
+      orderId: null,
       orderCode: null,
       callNumber: null,
       reason: m.reason,
