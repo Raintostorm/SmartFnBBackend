@@ -339,9 +339,11 @@ export class PlatformAdminService {
     if (!planId) throw new BadRequestException('Select a service plan before approval');
     const plan = await this.getActivePlan(planId);
     if (plan.code === 'TRIAL' || plan.monthlyPrice.lte(0)) throw new BadRequestException('Approve a paid plan: the free trial is chosen by the applicant on the activation page');
-    const duplicateUser = await this.prisma.user.count({
-      where: { OR: [{ email: application.representativeEmail }, { phone: application.representativePhone }] },
-    });
+    // Last line of defence: the account may have been created after the application was submitted (BR-139).
+    if ((await this.prisma.user.count({ where: { email: application.representativeEmail } })) > 0) {
+      throw new ConflictException(apiError('EMAIL_IN_USE', 'Email người đại diện đã thuộc về một tài khoản Smart F&B (có thể được tạo sau khi hồ sơ được nộp). Không thể duyệt hồ sơ này: hãy Từ chối và ghi rõ lý do để người nộp đăng ký lại bằng email khác.'));
+    }
+    const duplicateUser = await this.prisma.user.count({ where: { phone: application.representativePhone } });
     if (duplicateUser > 0) {
       throw new ConflictException('Email hoặc số điện thoại đã thuộc về một tài khoản');
     }

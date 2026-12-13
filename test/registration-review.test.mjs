@@ -23,7 +23,7 @@ const pending = (extra = {}) => ({
   representativePhone: '0901234567', taxCode: '0312345678', taxCodeKey: '0312345678', ...extra,
 });
 
-function setup(app = pending(), { reviewer = 'first-staff@example.com' } = {}) {
+function setup(app = pending(), { reviewer = 'first-staff@example.com', accounts = [] } = {}) {
   const applications = table([app]);
   const baseFindUnique = applications.findUnique;
   applications.findUnique = async (args) => {
@@ -45,7 +45,7 @@ function setup(app = pending(), { reviewer = 'first-staff@example.com' } = {}) {
   const prisma = {
     ...tx,
     servicePlan: { findFirst: async ({ where }) => (where.id === standard.id ? standard : null) },
-    user: { count: async () => 0 },
+    user: { count: async ({ where }) => accounts.filter((account) => Object.entries(where).every(([key, value]) => account[key] === value)).length },
     $transaction: async (work) => work(tx),
   };
   const emails = fakeEmails();
@@ -110,6 +110,16 @@ describe('approving (BR-96)', () => {
       const { service } = setup(pending({ status, reviewedById: 'x' }));
       await assert.rejects(() => service.approveRegistrationApplication('app-1', { checklist }, 'staff-1'), (e) => code(e) === 'ALREADY_HANDLED', status);
     }
+  });
+
+  it('refuses an email that got an account after the application was submitted, and tells staff to reject (BR-139)', async () => {
+    const accounts = [];
+    const { service, applications, audits, outbox } = setup(pending(), { accounts });
+    accounts.push({ email: 'an@example.com', phone: null });
+    await assert.rejects(() => service.approveRegistrationApplication('app-1', { checklist }, 'staff-1'), (e) => e.getStatus() === 409 && code(e) === 'EMAIL_IN_USE' && /Từ chối/.test(e.getResponse().message));
+    assert.equal(applications.rows[0].status, 'PENDING');
+    assert.equal(audits.rows.length, 0);
+    assert.equal(outbox.rows.length, 0);
   });
 
   it('refuses a plan that is not available', async () => {

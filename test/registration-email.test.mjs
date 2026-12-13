@@ -46,6 +46,14 @@ describe('registration emails', () => {
     });
   }
 
+  it('the email-already-in-use mail links to the login page and carries no token', async () => {
+    const { html, status } = await render('REGISTRATION_EMAIL_IN_USE', {});
+    assert.equal(status, 'SENT');
+    assert.ok(html.includes('https://app.example.com/login'));
+    assert.match(html, /đã được dùng cho một tài khoản Smart F&amp;B/);
+    assert.equal(html.includes('token='), false);
+  });
+
   it('the tracking mail links to the tracking page with the token', async () => {
     const { html } = await render('REGISTRATION_SUBMITTED', { businessName: 'Quán', setupTokenEncrypted: sealed('track-token'), setupPath: '/registration/track' });
     assert.ok(html.includes('https://app.example.com/registration/track?token=track-token'));

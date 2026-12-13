@@ -33,7 +33,9 @@ function setup() {
   const attempts = [];
   const outbox = table();
   const audits = table();
+  const users = table();
   const tx = {
+    user: users,
     $executeRaw: async () => 1,
     servicePlan: { findFirst: async ({ where }) => [paid, trial].find((plan) => plan.id === where.id && plan.isActive) ?? null },
     registrationApplication: applications,
@@ -58,7 +60,7 @@ function setup() {
   );
   // The hourly allowance is its own test; the other tests submit the same address more often than that.
   const forgetEmailHits = () => { for (let i = hits.length - 1; i >= 0; i--) if (hits[i].kind === 'SUBMIT_EMAIL') hits.splice(i, 1); };
-  return { service, applications, registrationDocument, outbox, audits, files, hits, cancelled, emails, forgetEmailHits };
+  return { service, users, applications, registrationDocument, outbox, audits, files, hits, cancelled, emails, forgetEmailHits };
 }
 
 const image = async (type = 'png') => (type === 'png' ? createCanvas(8, 8).encode('png') : createCanvas(8, 8).encode('jpeg', 80));
@@ -163,6 +165,48 @@ describe('submitting an application', () => {
       await service.submit(form(), await evidence());
     }
     assert.equal(applications.rows.length, 4);
+  });
+});
+
+describe('submitting with an email that already has an account (BR-139)', () => {
+  const taken = async () => {
+    const ctx = setup();
+    await ctx.users.create({ data: { email: 'owner@example.com' } });
+    return ctx;
+  };
+
+  it('answers like a success, creates nothing, keeps no file and only mails that address', async () => {
+    const { service, applications, registrationDocument, outbox, audits, files, emails } = await taken();
+    const result = await service.submit(form({ representativeEmail: '  Owner@Example.COM ' }), await evidence(), '4.4.4.4');
+    await new Promise(setImmediate); // the filler files are removed without holding up the answer
+    assert.deepEqual(result, SUBMIT_RESPONSE);
+    assert.equal(applications.rows.length, 0);
+    assert.equal(registrationDocument.rows.length, 0);
+    assert.equal(audits.rows.length, 0);
+    assert.equal(files.size, 0);
+    assert.deepEqual(outbox.rows.map((row) => [row.recipient, row.template, row.payload]), [['owner@example.com', 'REGISTRATION_EMAIL_IN_USE', {}]]);
+    assert.deepEqual(emails.sent, [outbox.rows[0].id]);
+  });
+
+  it('never writes what the applicant uploaded to storage', async () => {
+    const { service, files } = await taken();
+    const written = [];
+    const set = files.set.bind(files);
+    files.set = (key, value) => { written.push(value.data); return set(key, value); };
+    const upload = await evidence();
+    await service.submit(form(), upload);
+    assert.equal(written.length, 3, 'same number of writes as a new application');
+    for (const data of written) assert.notEqual(data.subarray(1, 4).toString('latin1'), 'PNG');
+  });
+
+  it('counts towards the 3 per hour for the email and the 5 per hour for the IP', async () => {
+    const { service, users, outbox } = await taken();
+    for (let i = 0; i < 3; i++) await service.submit(form(), await evidence(), '9.9.9.9');
+    await assert.rejects(async () => service.submit(form(), await evidence(), '9.9.9.9'), (e) => code(e) === 'TOO_MANY_REQUESTS');
+    assert.equal(outbox.rows.length, 3, 'no fourth mail');
+    await users.create({ data: { email: 'second@example.com' } });
+    await service.submit(form({ representativeEmail: 'second@example.com' }), await evidence(), '9.9.9.9');
+    await assert.rejects(async () => service.submit(form({ representativeEmail: 'third@example.com' }), await evidence(), '9.9.9.9'), (e) => code(e) === 'TOO_MANY_REQUESTS');
   });
 });
 

@@ -111,6 +111,8 @@ export class EmailOutboxService {
         ? this.activationHtml(payload, setupUrl, hasLogo, true)
         : message.template === 'REGISTRATION_APPROVAL_EXPIRED'
         ? this.approvalExpiredHtml(payload, `${publicWebUrl}/signup`, hasLogo)
+        : message.template === 'REGISTRATION_EMAIL_IN_USE'
+        ? this.registrationEmailInUseHtml(`${publicWebUrl}/login`, hasLogo)
         : message.template === 'REGISTRATION_SUBMITTED'
         ? this.registrationSubmittedHtml(payload, setupUrl, hasLogo)
         : message.template === 'REGISTRATION_NEEDS_INFO'
@@ -359,6 +361,24 @@ export class EmailOutboxService {
       ],
       details,
       footnotes: ['Bạn có thể nộp hồ sơ mới bất cứ lúc nào.'],
+    });
+  }
+
+  /** BR-139: someone tried to register with an address that already has an account. */
+  private registrationEmailInUseHtml(loginUrl: string, hasLogo: boolean): string {
+    return renderEmailLayout({
+      hasLogo,
+      preheader: 'Email này đã được dùng cho một tài khoản Smart F&B.',
+      eyebrow: 'Đăng ký doanh nghiệp',
+      title: 'Email này đã có tài khoản',
+      greeting: 'Xin chào,',
+      paragraphs: [
+        'Email này đã được dùng cho một tài khoản Smart F&B. Nếu là bạn, hãy đăng nhập. Quên mật khẩu thì dùng nút Quên mật khẩu.',
+        'Muốn đăng ký thương hiệu khác, hãy dùng email khác.',
+      ],
+      cta: { label: 'Đăng nhập', url: loginUrl },
+      showFallbackLink: true,
+      footnotes: ['Nếu không phải bạn, hãy bỏ qua thư này.'],
     });
   }
 
