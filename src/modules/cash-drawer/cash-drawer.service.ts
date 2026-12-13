@@ -82,6 +82,13 @@ export interface DrawerActivity {
   reason: CashDrawerReason | null;
   note: string | null;
   status: CashDrawerMovementStatus;
+  /** Chỉ có ở dòng nạp/chi: vai trò người ghi (CASHIER, MANAGER…). */
+  actorRole: string | null;
+  /** Lúc ghi / gửi yêu cầu; khác `at` khi khoản chi phải chờ duyệt. */
+  requestedAt: Date | null;
+  reviewedByName: string | null;
+  reviewNote: string | null;
+  reviewedAt: Date | null;
 }
 
 interface PendingAttempt {
@@ -775,7 +782,7 @@ export class CashDrawerService {
         ...ledger.map(
           (entry) => entry.payment?.processedById ?? entry.refund?.completedByEmployeeId ?? null,
         ),
-        ...movements.map((m) => m.requestedByEmployeeId),
+        ...movements.flatMap((m) => [m.requestedByEmployeeId, m.reviewedByEmployeeId]),
       ],
       db,
     );
@@ -800,6 +807,11 @@ export class CashDrawerService {
           reason: null,
           note: null,
           status: CashDrawerMovementStatus.APPROVED,
+          actorRole: null,
+          requestedAt: null,
+          reviewedByName: null,
+          reviewNote: null,
+          reviewedAt: null,
         };
       }),
       ...movements.map((m) => this.movementActivity(m, names)),
@@ -814,7 +826,7 @@ export class CashDrawerService {
       include: { station: { select: { name: true } } },
     });
     const names = await this.names(
-      movements.map((m) => m.requestedByEmployeeId),
+      movements.flatMap((m) => [m.requestedByEmployeeId, m.reviewedByEmployeeId]),
       db,
     );
     return movements.map((m) => ({
@@ -832,6 +844,10 @@ export class CashDrawerService {
       effectiveAt: Date | null;
       createdAt: Date;
       requestedByEmployeeId: string;
+      requestedByRole: string;
+      reviewedByEmployeeId: string | null;
+      reviewNote: string | null;
+      reviewedAt: Date | null;
       reason: CashDrawerReason;
       note: string;
       status: CashDrawerMovementStatus;
@@ -850,6 +866,11 @@ export class CashDrawerService {
       reason: m.reason,
       note: m.note,
       status: m.status,
+      actorRole: m.requestedByRole,
+      requestedAt: m.createdAt,
+      reviewedByName: m.reviewedByEmployeeId ? (names.get(m.reviewedByEmployeeId) ?? null) : null,
+      reviewNote: m.reviewNote,
+      reviewedAt: m.reviewedAt,
     };
   }
 
