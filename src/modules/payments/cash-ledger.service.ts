@@ -39,6 +39,8 @@ export class CashLedgerService {
       method: PaymentMethod;
       source: Exclude<CashLedgerSourceType, 'REFUND'>;
       occurredAt: Date;
+      /** Quầy nhận tiền: két tiền mặt của quầy đó cộng khoản này. */
+      stationId?: string | null;
     },
   ) {
     return tx.cashLedgerEntry.createMany({
@@ -49,6 +51,7 @@ export class CashLedgerService {
           branchId: input.branchId,
           orderId: input.orderId,
           paymentId: input.paymentId,
+          stationId: input.stationId ?? null,
           direction: CashLedgerDirection.INFLOW,
           sourceType: input.source,
           sourceId: input.paymentId,
@@ -71,6 +74,8 @@ export class CashLedgerService {
       amount: Prisma.Decimal;
       method: PaymentMethod;
       occurredAt: Date;
+      /** Quầy trả tiền mặt cho khách; null khi Store Manager trả ngoài quầy. */
+      stationId?: string | null;
     },
   ) {
     return tx.cashLedgerEntry.createMany({
@@ -82,6 +87,7 @@ export class CashLedgerService {
           orderId: input.orderId,
           paymentId: input.paymentId,
           refundId: input.refundId,
+          stationId: input.stationId ?? null,
           amount: input.amount,
           occurredAt: input.occurredAt,
           direction: CashLedgerDirection.OUTFLOW,

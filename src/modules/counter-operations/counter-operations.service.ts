@@ -573,6 +573,7 @@ export class CounterOperationsService {
             method: PaymentMethod.CASH,
             source: CashLedgerSourceType.CASH_PAYMENT,
             occurredAt: now,
+            stationId: station.id,
           });
         for (const item of order.items) {
           if (!item.menuItemId) continue;

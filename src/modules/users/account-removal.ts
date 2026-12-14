@@ -76,6 +76,12 @@ export const EMPLOYEE_ACTOR_REFERENCES: readonly Ref[] = [
   { model: 'refundApprovalRequest', field: 'completedByEmployeeId' },
   { model: 'branchAuditLog', field: 'actorEmployeeId' },
   { model: 'refundPrintLog', field: 'printedByEmployeeId' },
+  { model: 'cashDrawer', field: 'initializedById' },
+  { model: 'cashDrawerMovement', field: 'requestedByEmployeeId' },
+  { model: 'cashDrawerMovement', field: 'reviewedByEmployeeId' },
+  { model: 'cashDrawerCount', field: 'countedByEmployeeId' },
+  { model: 'cashDrawerCount', field: 'handoverReceivedById' },
+  { model: 'cashDrawerCount', field: 'resolvedById' },
 ];
 
 // `count` with `take: 1` stops at the first match and works on every table, including composite-key ones

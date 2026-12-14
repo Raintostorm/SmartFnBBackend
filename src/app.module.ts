@@ -9,6 +9,7 @@ import { BranchesModule } from './modules/branches/branches.module.js';
 import { EmployeesModule } from './modules/employees/employees.module.js';
 import { MenuModule } from './modules/menu/menu.module.js';
 import { PaymentsModule } from './modules/payments/payments.module.js';
+import { CashDrawerModule } from './modules/cash-drawer/cash-drawer.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 import { PlatformAdminModule } from './modules/platform-admin/platform-admin.module.js';
 import { ReportsModule } from './modules/reports/reports.module.js';
@@ -37,6 +38,7 @@ import { PlatformBillingModule } from './modules/platform-billing/platform-billi
     OrderTrackingModule,
     PayosModule,
     PaymentsModule,
+    CashDrawerModule,
     BrandingModule,
     RealtimeModule,
     PlatformAdminModule,
