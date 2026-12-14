@@ -254,6 +254,9 @@ export class PlatformAdminService {
     return {
       ...this.withoutSecrets(application),
       taxCodeMatches: await this.taxCodeMatches(application),
+      // BR-139: the reviewer is warned as soon as the application opens. Only while it can still be approved:
+      // after activation the number belongs to the applicant's own account.
+      phoneInUse: ['PENDING', 'NEEDS_INFO'].includes(application.status) && (await this.prisma.user.count({ where: { phone: application.representativePhone } })) > 0,
       emailDeliveryStatus: application.status === 'APPROVED' ? emailStatuses.get(application.representativeEmail)?.status ?? null : null,
       emailDelivery: application.status === 'APPROVED' ? emailStatuses.get(application.representativeEmail) ?? null : null,
     };
@@ -343,9 +346,8 @@ export class PlatformAdminService {
     if ((await this.prisma.user.count({ where: { email: application.representativeEmail } })) > 0) {
       throw new ConflictException(apiError('EMAIL_IN_USE', 'Email người đại diện đã thuộc về một tài khoản Smart F&B (có thể được tạo sau khi hồ sơ được nộp). Không thể duyệt hồ sơ này: hãy Từ chối và ghi rõ lý do để người nộp đăng ký lại bằng email khác.'));
     }
-    const duplicateUser = await this.prisma.user.count({ where: { phone: application.representativePhone } });
-    if (duplicateUser > 0) {
-      throw new ConflictException('Email hoặc số điện thoại đã thuộc về một tài khoản');
+    if ((await this.prisma.user.count({ where: { phone: application.representativePhone } })) > 0) {
+      throw new ConflictException(apiError('PHONE_IN_USE', 'Số điện thoại người đại diện đã thuộc về một tài khoản Smart F&B. Không thể duyệt hồ sơ này: hãy Từ chối với lý do "Số điện thoại đã được dùng cho một tài khoản, vui lòng nộp hồ sơ mới với số khác".'));
     }
 
     const token = randomBytes(32).toString('base64url');

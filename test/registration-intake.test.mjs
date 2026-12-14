@@ -13,7 +13,7 @@ const sha = (value) => createHash('sha256').update(value).digest('hex');
 const paid = { id: 'plan-standard', code: 'STANDARD', isActive: true, monthlyPrice: new Prisma.Decimal(500000) };
 const trial = { id: 'plan-trial', code: 'TRIAL', isActive: true, monthlyPrice: new Prisma.Decimal(0) };
 
-function setup() {
+function setup({ minMs = 0 } = {}) {
   const files = new Map();
   const storage = {
     putPrivate: async (key, data, type) => { files.set(key, { data, type }); },
@@ -49,7 +49,7 @@ function setup() {
   };
   const prisma = { ...tx, $transaction: async (work) => work(tx) };
   const emails = fakeEmails();
-  const config = fakeConfig();
+  const config = fakeConfig({ REGISTRATION_SUBMIT_MIN_MS: minMs });
   const documents = new RegistrationDocumentsService(prisma, storage, config);
   const hits = attempts;
   const cancelled = [];
@@ -178,7 +178,6 @@ describe('submitting with an email that already has an account (BR-139)', () => 
   it('answers like a success, creates nothing, keeps no file and only mails that address', async () => {
     const { service, applications, registrationDocument, outbox, audits, files, emails } = await taken();
     const result = await service.submit(form({ representativeEmail: '  Owner@Example.COM ' }), await evidence(), '4.4.4.4');
-    await new Promise(setImmediate); // the filler files are removed without holding up the answer
     assert.deepEqual(result, SUBMIT_RESPONSE);
     assert.equal(applications.rows.length, 0);
     assert.equal(registrationDocument.rows.length, 0);
@@ -188,15 +187,13 @@ describe('submitting with an email that already has an account (BR-139)', () => 
     assert.deepEqual(emails.sent, [outbox.rows[0].id]);
   });
 
-  it('never writes what the applicant uploaded to storage', async () => {
+  it('writes nothing to storage', async () => {
     const { service, files } = await taken();
-    const written = [];
+    let writes = 0;
     const set = files.set.bind(files);
-    files.set = (key, value) => { written.push(value.data); return set(key, value); };
-    const upload = await evidence();
-    await service.submit(form(), upload);
-    assert.equal(written.length, 3, 'same number of writes as a new application');
-    for (const data of written) assert.notEqual(data.subarray(1, 4).toString('latin1'), 'PNG');
+    files.set = (key, value) => { writes += 1; return set(key, value); };
+    await service.submit(form(), await evidence());
+    assert.equal(writes, 0);
   });
 
   it('counts towards the 3 per hour for the email and the 5 per hour for the IP', async () => {
@@ -207,6 +204,25 @@ describe('submitting with an email that already has an account (BR-139)', () => 
     await users.create({ data: { email: 'second@example.com' } });
     await service.submit(form({ representativeEmail: 'second@example.com' }), await evidence(), '9.9.9.9');
     await assert.rejects(async () => service.submit(form({ representativeEmail: 'third@example.com' }), await evidence(), '9.9.9.9'), (e) => code(e) === 'TOO_MANY_REQUESTS');
+  });
+});
+
+describe('minimum answer time (BR-139)', () => {
+  const MIN = 250;
+  const timed = async (work) => { const started = performance.now(); await work().catch(() => undefined); return performance.now() - started; };
+
+  it('holds a new application, a repeat one, an email with an account and a refusal to the same floor', async () => {
+    const { service, users } = setup({ minMs: MIN });
+    await users.create({ data: { email: 'taken@example.com' } });
+    const upload = await evidence();
+    const cases = {
+      fresh: () => service.submit(form(), upload),
+      open: () => service.submit(form(), upload),
+      account: () => service.submit(form({ representativeEmail: 'taken@example.com' }), upload),
+      refused: () => service.submit(form({ taxCode: '1' }), upload),
+    };
+    // Timers may fire a few ms early.
+    for (const [name, work] of Object.entries(cases)) assert.ok((await timed(work)) >= MIN - 20, name);
   });
 });
 

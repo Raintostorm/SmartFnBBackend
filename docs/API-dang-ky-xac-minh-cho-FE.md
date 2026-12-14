@@ -23,6 +23,7 @@ Không còn bước xác minh email bằng OTP và không còn `emailTicket`. Gi
 Trường file (mỗi loại đúng một file): `BUSINESS_CERT`, `ID_FRONT`, `ID_BACK`. JPG/PNG/PDF, ≤ 5MB.
 Đã bỏ `trialRequested`.
 Email đã thuộc một tài khoản (BR-139): phản hồi vẫn là 201 như nộp thành công, không tạo hồ sơ; chủ email nhận thư nhắc đăng nhập. FE không cần xử lý riêng.
+Mọi lần nộp trả lời không sớm hơn `REGISTRATION_SUBMIT_MIN_MS` (mặc định 2 giây): FE giữ trạng thái đang gửi.
 
 ### Mã lỗi công khai
 | Mã | HTTP | Ý nghĩa |
@@ -58,7 +59,8 @@ FE cần dựng route `/registration/track?token=`; email gửi link này.
 | POST | `.../:id/reject` | như cũ |
 | GET | `/platform-staff/registration-applications/awaiting-activation` | thêm `emailDeliveryStatus`, `emailDelivery` (email kích hoạt hoặc email nhắc mới nhất), `approvalExpiresAt`, `approvalExpired` |
 
-Mã lỗi: `EMAIL_IN_USE` (409 ở `approve`: email người đại diện đã có tài khoản, nên Từ chối kèm lý do), `CHECKLIST_INCOMPLETE` (400), `ALREADY_HANDLED` (409, kèm `handledBy`, `status`), `DOCUMENT_NOT_FOUND` (404), `DOCUMENT_DELETED` (410).
+Chi tiết hồ sơ có `phoneInUse` (số điện thoại người đại diện đã thuộc một tài khoản; chỉ tính khi `PENDING`/`NEEDS_INFO`).
+Mã lỗi: `PHONE_IN_USE` (409 ở `approve`), `EMAIL_IN_USE` (409 ở `approve`: email người đại diện đã có tài khoản, nên Từ chối kèm lý do), `CHECKLIST_INCOMPLETE` (400), `ALREADY_HANDLED` (409, kèm `handledBy`, `status`), `DOCUMENT_NOT_FOUND` (404), `DOCUMENT_DELETED` (410).
 Nhật ký hỗ trợ: `supportActions[].actor` có thể `null`; dùng `actorType` (`USER`|`APPLICANT`|`SYSTEM`).
 
 ### Link kích hoạt hết hạn

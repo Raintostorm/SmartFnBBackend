@@ -1,11 +1,11 @@
 import { BadRequestException, ConflictException, GoneException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { randomBytes } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { Prisma } from '../../../generated/prisma/client.js';
 import { PrismaService } from '../../../database/prisma.service.js';
 import { EmailOutboxService } from '../../email/email-outbox.service.js';
 import { PlatformAdminService } from '../platform-admin.service.js';
-import { RegistrationDocumentsService, type PreparedDocument, type StoredDocument, type UploadedFileLike } from './registration-documents.service.js';
+import { RegistrationDocumentsService, type StoredDocument, type UploadedFileLike } from './registration-documents.service.js';
 import { RegistrationIpLimitService } from './registration-ip-limit.service.js';
 import type { SubmitRegistrationDto } from './registration.dto.js';
 import {
@@ -55,7 +55,20 @@ export class RegistrationIntakeService {
     };
   }
 
+  /**
+   * BR-139: every attempt, accepted or refused, answers no sooner than the same floor, so the response time does not
+   * say whether the email has an account or an open application. Work that outlasts the floor is not hidden.
+   */
   async submit(dto: SubmitRegistrationDto, files: FileMap, ipAddress?: string) {
+    const floor = sleep(Number(this.config.get('REGISTRATION_SUBMIT_MIN_MS', 2000)));
+    try {
+      return await this.receive(dto, files, ipAddress);
+    } finally {
+      await floor;
+    }
+  }
+
+  private async receive(dto: SubmitRegistrationDto, files: FileMap, ipAddress?: string) {
     await this.ipLimit.hit(ipAddress, 'SUBMIT');
     if (dto.consentVersion !== CONSENT_VERSION) {
       throw new BadRequestException(apiError('CONSENT_VERSION_MISMATCH', 'Nội dung đồng ý đã thay đổi. Vui lòng tải lại trang và xác nhận lại.', { consentVersion: CONSENT_VERSION }));
@@ -76,7 +89,7 @@ export class RegistrationIntakeService {
 
     const openBefore = await this.prisma.registrationApplication.findFirst({ where: { representativeEmail: email, status: { in: [...OPEN_STATUSES] } }, select: { id: true } });
     // BR-139: an address that already has an account gets no application; only its mailbox is told.
-    if (!openBefore && (await this.prisma.user.count({ where: { email } })) > 0) return this.answerAccountHolder(email, prepared);
+    if (!openBefore && (await this.prisma.user.count({ where: { email } })) > 0) return this.answerAccountHolder(email);
     const stored = openBefore ? [] : await this.documents.store(prepared);
     const trackingToken = newToken();
     const now = new Date();
@@ -130,29 +143,14 @@ export class RegistrationIntakeService {
     return SUBMIT_RESPONSE;
   }
 
-  /**
-   * BR-139. Same answer and about the same work as a new application (writes to storage, one locked transaction,
-   * one email), so neither the response nor its timing says that the account exists. What goes to storage is random
-   * filler of the same sizes, deleted right away: nothing the applicant sent is kept.
-   */
-  private async answerAccountHolder(email: string, prepared: PreparedDocument[]) {
-    const filler = await this.documents.store(prepared.map((document) => ({ ...document, data: randomBytes(document.data.length) })));
-    let emailId: string;
-    try {
-      emailId = await this.prisma.$transaction(async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`reg-email:${email}`}))`;
-        // Nothing the sender typed goes into this mail: it may be read by someone who never filled in the form.
-        const queued = await tx.emailOutbox.create({
-          data: { recipient: email, subject: 'Email này đã được dùng cho một tài khoản Smart F&B', template: 'REGISTRATION_EMAIL_IN_USE', payload: {} },
-          select: { id: true },
-        });
-        return queued.id;
-      });
-    } finally {
-      // Not awaited: a new application deletes nothing, so waiting here would make this answer slower.
-      void this.documents.discard(filler);
-    }
-    await this.emails.deliver(emailId).catch(() => undefined);
+  /** BR-139: nothing is stored for an address that already has an account; its mailbox is told how to sign in. */
+  private async answerAccountHolder(email: string) {
+    // Nothing the sender typed goes into this mail: it may be read by someone who never filled in the form.
+    const queued = await this.prisma.emailOutbox.create({
+      data: { recipient: email, subject: 'Email này đã được dùng cho một tài khoản Smart F&B', template: 'REGISTRATION_EMAIL_IN_USE', payload: {} },
+      select: { id: true },
+    });
+    await this.emails.deliver(queued.id).catch(() => undefined);
     return SUBMIT_RESPONSE;
   }
 

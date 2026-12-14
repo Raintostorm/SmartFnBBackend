@@ -122,6 +122,23 @@ describe('approving (BR-96)', () => {
     assert.equal(outbox.rows.length, 0);
   });
 
+  it('warns about a phone that already has an account and refuses to approve it (BR-139)', async () => {
+    const accounts = [{ email: 'someone@example.com', phone: '0901234567' }];
+    const { service, applications, audits } = setup(pending(), { accounts });
+    await assert.rejects(() => service.approveRegistrationApplication('app-1', { checklist }, 'staff-1'), (e) => e.getStatus() === 409 && code(e) === 'PHONE_IN_USE' && /Từ chối/.test(e.getResponse().message));
+    assert.equal(applications.rows[0].status, 'PENDING');
+    assert.equal(audits.rows.length, 0);
+
+    delete service.getRegistrationApplication; // setup() stubs it; here the real one is under test
+    service.taxCodeMatches = async () => [];
+    assert.equal((await service.getRegistrationApplication('app-1')).phoneInUse, true);
+    accounts.length = 0;
+    assert.equal((await service.getRegistrationApplication('app-1')).phoneInUse, false);
+    accounts.push({ phone: '0901234567' });
+    applications.rows[0].status = 'ACTIVATED';
+    assert.equal((await service.getRegistrationApplication('app-1')).phoneInUse, false, 'the number is now their own');
+  });
+
   it('refuses a plan that is not available', async () => {
     const { service } = setup(pending({ requestedPlanId: 'missing-plan' }));
     await assert.rejects(() => service.approveRegistrationApplication('app-1', { checklist }, 'staff-1'), (e) => e.getStatus() === 404);
