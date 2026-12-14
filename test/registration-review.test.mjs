@@ -41,11 +41,12 @@ function setup(app = pending(), { reviewer = 'first-staff@example.com', accounts
     platformSupportAction: audits,
     emailOutbox: outbox,
     trialTaxCodeUsage: ledger,
+    // `OR` is what the activation duplicate check sends; the other callers filter by plain fields.
+    user: { count: async ({ where }) => accounts.filter((account) => (where.OR ?? [where]).some((clause) => Object.entries(clause).every(([key, value]) => account[key] === value))).length },
   };
   const prisma = {
     ...tx,
     servicePlan: { findFirst: async ({ where }) => (where.id === standard.id ? standard : null) },
-    user: { count: async ({ where }) => accounts.filter((account) => Object.entries(where).every(([key, value]) => account[key] === value)).length },
     $transaction: async (work) => work(tx),
   };
   const emails = fakeEmails();
@@ -290,6 +291,38 @@ describe('activation link errors and BR-68', () => {
       throw new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002', clientVersion: 'test' });
     };
     await assert.rejects(() => service.activateTrial(token), (e) => code(e) === 'TRIAL_ALREADY_USED');
+  });
+
+  it('BR-113 refuses a trial when the email or phone already has an account: nothing is created, the trial is not spent', async () => {
+    for (const account of [{ email: pending().representativeEmail }, { phone: pending().representativePhone }]) {
+      const { service, applications, ledger, audits, outbox } = setup(pending(base), { accounts: [account] });
+      service.getTrialPlan = async () => ({ id: 'trial', monthlyPrice: new Prisma.Decimal(0) });
+      let provisioned = false;
+      service.provisionRegistration = async () => { provisioned = true; return 'mail'; };
+      await assert.rejects(() => service.activateTrial(token), (e) => e.getStatus() === 409 && code(e) === 'ACCOUNT_INFO_IN_USE');
+      assert.equal(provisioned, false);
+      assert.equal(applications.rows[0].status, 'APPROVED');
+      assert.equal(ledger.rows.length + audits.rows.length + outbox.rows.length, 0);
+    }
+  });
+
+  it('BR-113 an account created between the check and the insert gives the same code, not a server error', async () => {
+    const accounts = [];
+    const { service, ledger } = setup(pending(base), { accounts });
+    service.getTrialPlan = async () => ({ id: 'trial', monthlyPrice: new Prisma.Decimal(0) });
+    service.provisionRegistration = async () => {
+      accounts.push({ email: pending().representativeEmail });
+      throw new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002', clientVersion: 'test' });
+    };
+    await assert.rejects(() => service.activateTrial(token), (e) => code(e) === 'ACCOUNT_INFO_IN_USE');
+    assert.equal(ledger.rows.length, 0);
+  });
+
+  it('BR-113 the paid path answers the same code before creating any QR', async () => {
+    const { service, checkouts } = setup(pending(base), { accounts: [{ phone: pending().representativePhone }] });
+    service.config = fakeConfig({ PUBLIC_WEB_URL: 'http://localhost', PLATFORM_PAYOS_CLIENT_ID: 'c', PLATFORM_PAYOS_API_KEY: 'k', PLATFORM_PAYOS_CHECKSUM_KEY: 's' });
+    await assert.rejects(() => service.createActivationCheckout(token), (e) => e.getStatus() === 409 && code(e) === 'ACCOUNT_INFO_IN_USE');
+    assert.equal(checkouts.rows.length, 0);
   });
 
   it('a paid first month is not affected by the trial ledger', async () => {

@@ -72,7 +72,7 @@ it('activates a Basic trial once, provisions Owner after the choice, and emails 
     },
     role: { findUnique: async () => ({ id: 'role-owner' }) },
     restaurantChain: { create: async () => ({ id: 'chain-1' }) },
-    user: { create: async ({ data }) => ({ id: 'user-1', email: data.email }) },
+    user: { count: async () => 0, create: async ({ data }) => ({ id: 'user-1', email: data.email }) },
     owner: { create: async () => ({ id: 'owner-1' }) },
     ownerChainAssignment: { create: async () => ({}) },
     businessBranding: { create: async () => ({}) },

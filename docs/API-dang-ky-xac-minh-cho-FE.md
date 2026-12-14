@@ -43,6 +43,7 @@ Mọi lần nộp trả lời không sớm hơn `REGISTRATION_SUBMIT_MIN_MS` (m�
 | `INVALID` / `EXPIRED` / `APPROVAL_EXPIRED` / `ALREADY_ACTIVATED` / `CANCELLED` (activation) | 404 / 410 / 410 / 409 / 410 | Trạng thái link kích hoạt. `EXPIRED` kèm `maskedEmail`, `canResend`. `APPROVAL_EXPIRED`: quá 30 ngày kể từ khi duyệt, chỉ còn cách nộp hồ sơ mới |
 | `LINK_STILL_VALID` / `LINK_ALREADY_RENEWED` / `PAYMENT_CHECK_PENDING` / `PAYMENT_RECORDED` (activation/resend) | 409 | Link còn hạn; link đã được thay bằng link mới hơn; PayOS chưa xác nhận được QR (thử lại sau vài phút); PayOS đã ghi nhận tiền nhưng chưa kích hoạt được (đối soát, liên hệ hỗ trợ). Đã trả và kích hoạt xong thì trả `ALREADY_ACTIVATED` |
 | `TRIAL_ALREADY_USED` | 409 | BR-68 |
+| `ACCOUNT_INFO_IN_USE` (`activation/checkout`, `activation/trial`) | 409 | BR-113: email hoặc số điện thoại của hồ sơ đã thuộc tài khoản khác; không tạo QR, không bắt đầu dùng thử. |
 
 FE cần dựng route `/registration/track?token=`; email gửi link này.
 

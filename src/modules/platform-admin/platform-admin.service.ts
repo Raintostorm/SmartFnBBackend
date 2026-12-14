@@ -413,12 +413,18 @@ export class PlatformAdminService {
         where: { applicationId: fresh.id, status: { in: ['PENDING', 'PAID', 'NEEDS_REVIEW'] } },
       });
       if (checkout) throw new ConflictException('Hồ sơ đã có giao dịch thanh toán. Vui lòng kiểm tra giao dịch trước khi kích hoạt.');
+      // BR-113: same check as the paid path, so a taken email/phone is a clear refusal and not a unique-key error.
+      if (await this.isAccountInfoTaken(tx, fresh)) throw this.accountInfoInUse();
       // BR-68 inside the activation transaction; the unique key on the ledger also stops two concurrent activations.
       if (!(await this.isTrialAvailable(fresh, tx))) throw this.trialAlreadyUsed();
       return this.provisionRegistration(tx, fresh, trialPlan, true, { type: 'APPLICANT' });
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).catch(async (error: unknown) => {
       // A concurrent activation with the same tax code can win the unique ledger key between our check and insert.
-      if (error instanceof Prisma.PrismaClientKnownRequestError && (error.code === 'P2002' || error.code === 'P2034') && !(await this.isTrialAvailable(application))) throw this.trialAlreadyUsed();
+      if (error instanceof Prisma.PrismaClientKnownRequestError && (error.code === 'P2002' || error.code === 'P2034')) {
+        if (!(await this.isTrialAvailable(application))) throw this.trialAlreadyUsed();
+        // Likewise an account created between our check and insert.
+        if (await this.isAccountInfoTaken(this.prisma, application)) throw this.accountInfoInUse();
+      }
       throw error;
     });
     const emailStatus = await this.emails.deliver(emailId);
@@ -427,6 +433,14 @@ export class PlatformAdminService {
 
   private trialAlreadyUsed() {
     return new ConflictException(apiError('TRIAL_ALREADY_USED', 'Mã số thuế này đã từng dùng thử. Vui lòng chọn thanh toán tháng đầu.'));
+  }
+
+  private async isAccountInfoTaken(db: Pick<Prisma.TransactionClient, 'user'>, application: { representativeEmail: string; representativePhone: string }) {
+    return (await db.user.count({ where: { OR: [{ email: application.representativeEmail }, { phone: application.representativePhone }] } })) > 0;
+  }
+
+  private accountInfoInUse() {
+    return new ConflictException(apiError('ACCOUNT_INFO_IN_USE', 'Thông tin đăng ký đã được dùng cho một tài khoản khác. Vui lòng liên hệ nền tảng để được hỗ trợ.'));
   }
 
   async createActivationCheckout(token: string) {
@@ -447,8 +461,7 @@ export class PlatformAdminService {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${application.id}))`;
       const fresh = await tx.registrationApplication.findUniqueOrThrow({ where: { id: application.id } });
       if (fresh.status !== 'APPROVED' || fresh.activationTokenHash !== this.hashToken(token) || fresh.approvedPlanId !== plan.id || !fresh.activationExpiresAt || fresh.activationExpiresAt <= new Date()) throw new ConflictException('Activation link or approved plan changed');
-      if (await tx.user.count({ where: { OR: [{ email: application.representativeEmail }, { phone: application.representativePhone }] } }))
-        throw new ConflictException('Email hoặc số điện thoại đã thuộc về một tài khoản');
+      if (await this.isAccountInfoTaken(tx, application)) throw this.accountInfoInUse();
       if (await tx.registrationCheckout.findFirst({ where: { applicationId: application.id, status: 'NEEDS_REVIEW' } }))
         throw new ConflictException('Đã ghi nhận khoản thu cần đối soát. Không thanh toán lại.');
       const pending = await tx.registrationCheckout.findFirst({ where: { applicationId: application.id, status: 'PENDING' }, orderBy: { createdAt: 'desc' } });
