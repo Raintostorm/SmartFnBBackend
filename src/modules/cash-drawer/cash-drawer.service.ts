@@ -145,8 +145,8 @@ export class CashDrawerService {
       lowFloat: period.totals.expected.lt(policy.minChangeFloat),
       activities: [...pending, ...period.activities],
       recountPending: drawer.pendingAttempt !== null,
-      openCount: openCount ? this.countView(openCount, names) : null,
-      counts: counts.map((count) => this.countView(count, names)),
+      openCount: openCount ? this.cashierCountView(openCount, names, actor.employeeId) : null,
+      counts: counts.map((count) => this.cashierCountView(count, names, actor.employeeId)),
     };
   }
 
@@ -266,7 +266,7 @@ export class CashDrawerService {
         data: { periodStartedAt: now, openingAmount: counted, pendingAttempt: Prisma.DbNull },
       });
       const names = await this.names([actor.employeeId], tx);
-      return { result: 'COUNTED' as const, count: this.countView(count, names) };
+      return { result: 'COUNTED' as const, count: this.cashierCountView(count, names, actor.employeeId) };
     });
   }
 
@@ -303,7 +303,7 @@ export class CashDrawerService {
       if (drawer.periodStartedAt.getTime() === count.countedAt.getTime())
         await tx.cashDrawer.update({ where: { id: drawer.id }, data: { openingAmount: kept } });
       const names = await this.names([updated.countedByEmployeeId], tx);
-      return this.countView(updated, names);
+      return this.cashierCountView(updated, names, actor.employeeId);
     });
   }
 
@@ -324,7 +324,7 @@ export class CashDrawerService {
       },
     });
     const names = await this.names([updated.countedByEmployeeId]);
-    return this.countView(updated, names);
+    return this.cashierCountView(updated, names, actor.employeeId);
   }
 
   // ───────────── Store Manager ─────────────
@@ -871,6 +871,24 @@ export class CashDrawerService {
       reviewedByName: m.reviewedByEmployeeId ? (names.get(m.reviewedByEmployeeId) ?? null) : null,
       reviewNote: m.reviewNote,
       reviewedAt: m.reviewedAt,
+    };
+  }
+
+  /**
+   * Lần chốt cho Thu ngân: giải trình và kết quả xử lý chỉ hiện với lần do chính người đó chốt,
+   * lần của thu ngân khác cùng quầy chỉ còn trạng thái (không lộ ai phải bù tiền).
+   */
+  private cashierCountView(count: CashDrawerCount, names: Map<string, string>, employeeId: string) {
+    const view = this.countView(count, names);
+    if (count.countedByEmployeeId === employeeId) return { ...view, countedBySelf: true };
+    return {
+      ...view,
+      countedBySelf: false,
+      explanation: null,
+      resolution: null,
+      resolutionNote: null,
+      resolvedByName: null,
+      resolvedByBrandManager: false,
     };
   }
 

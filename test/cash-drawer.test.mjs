@@ -17,6 +17,7 @@ const STATION = 'station-1';
 const cashier = { id: 'u-c', role: 'CASHIER', branchId: BRANCH, employeeId: 'emp-cashier' };
 const manager = { id: 'u-m', role: 'MANAGER', branchId: BRANCH, employeeId: 'emp-manager' };
 const otherManager = { id: 'u-m2', role: 'MANAGER', branchId: BRANCH, employeeId: 'emp-manager-2' };
+const otherCashier = { id: 'u-c2', role: 'CASHIER', branchId: BRANCH, employeeId: 'emp-cashier-2' };
 const CHAIN = 'chain-1';
 const owner = { id: 'u-o', role: 'OWNER', ownerId: 'owner-1', branchId: null, employeeId: null };
 const strangerOwner = { id: 'u-o2', role: 'OWNER', ownerId: 'owner-2', branchId: null, employeeId: null };
@@ -276,6 +277,20 @@ describe('Cash drawer per counter', () => {
       note: 'Chấp nhận hao hụt',
     });
     assert.equal(resolved.varianceStatus, 'RESOLVED');
+
+    // Người chốt xem được giải trình và kết quả xử lý; thu ngân khác cùng quầy chỉ thấy trạng thái.
+    const own = (await service.cashierView(cashier, STATION)).counts.find((c) => c.id === closed.id);
+    assert.equal(own.countedBySelf, true);
+    assert.equal(own.resolution, 'ACCEPT_LOSS');
+    assert.equal(own.resolutionNote, 'Chấp nhận hao hụt');
+    assert.equal(own.explanation, 'Thối nhầm 20k cho khách');
+    const other = (await service.cashierView(otherCashier, STATION)).counts.find((c) => c.id === closed.id);
+    assert.equal(other.countedBySelf, false);
+    assert.equal(other.varianceStatus, 'RESOLVED');
+    assert.equal(other.resolution, null);
+    assert.equal(other.resolutionNote, null);
+    assert.equal(other.explanation, null);
+    assert.equal(other.resolvedByName, null);
 
     const overview = await service.managerOverview(otherManager);
     assert.equal(overview.drawers[0].totals.expected.toNumber(), 100_000, 'new period starts from the kept amount');
