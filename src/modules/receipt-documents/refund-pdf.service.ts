@@ -99,7 +99,7 @@ export class RefundPdfService {
       info: [
         `${t.orderCode}: ${slip.orderCode}`,
         `${t.refundCode}: ${slip.refundId.slice(0, 8).toUpperCase()}`,
-        ...(slip.callNumber !== null ? [`${t.callNumber}: ${String(slip.callNumber).padStart(3, '0')}`] : []),
+        ...(slip.callNumber !== null ? [`${t.callNumber}: ${slip.callNumber}`] : []),
         `${t.time}: ${time(slip.refundedAt)}`,
         ...(slip.paidAt ? [`${t.paidAt}: ${time(slip.paidAt)}`] : []),
         `${t.refundedBy}: ${slip.refundedBy} (${t.roles[slip.refundedByRole] ?? slip.refundedByRole})`,
