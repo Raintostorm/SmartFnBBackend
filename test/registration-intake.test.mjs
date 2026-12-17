@@ -13,7 +13,7 @@ const sha = (value) => createHash('sha256').update(value).digest('hex');
 const paid = { id: 'plan-standard', code: 'STANDARD', isActive: true, monthlyPrice: new Prisma.Decimal(500000) };
 const trial = { id: 'plan-trial', code: 'TRIAL', isActive: true, monthlyPrice: new Prisma.Decimal(0) };
 
-function setup() {
+function setup({ minMs = 0 } = {}) {
   const files = new Map();
   const storage = {
     putPrivate: async (key, data, type) => { files.set(key, { data, type }); },
@@ -33,13 +33,15 @@ function setup() {
   const attempts = [];
   const outbox = table();
   const audits = table();
+  const users = table();
   const tx = {
+    user: users,
     $executeRaw: async () => 1,
     servicePlan: { findFirst: async ({ where }) => [paid, trial].find((plan) => plan.id === where.id && plan.isActive) ?? null },
     registrationApplication: applications,
     registrationDocument,
     registrationIpAttempt: {
-      count: async ({ where }) => attempts.filter((r) => r.ipAddress === where.ipAddress && r.kind === where.kind && r.createdAt > where.createdAt.gt).length,
+      findMany: async ({ where }) => attempts.filter((r) => r.ipAddress === where.ipAddress && r.kind === where.kind && r.createdAt > where.createdAt.gt),
       create: async ({ data }) => { attempts.push({ ...data, createdAt: new Date() }); },
     },
     emailOutbox: outbox,
@@ -47,7 +49,7 @@ function setup() {
   };
   const prisma = { ...tx, $transaction: async (work) => work(tx) };
   const emails = fakeEmails();
-  const config = fakeConfig();
+  const config = fakeConfig({ REGISTRATION_SUBMIT_MIN_MS: minMs });
   const documents = new RegistrationDocumentsService(prisma, storage, config);
   const hits = attempts;
   const cancelled = [];
@@ -58,7 +60,7 @@ function setup() {
   );
   // The hourly allowance is its own test; the other tests submit the same address more often than that.
   const forgetEmailHits = () => { for (let i = hits.length - 1; i >= 0; i--) if (hits[i].kind === 'SUBMIT_EMAIL') hits.splice(i, 1); };
-  return { service, applications, registrationDocument, outbox, audits, files, hits, cancelled, emails, forgetEmailHits };
+  return { service, users, applications, registrationDocument, outbox, audits, files, hits, cancelled, emails, forgetEmailHits };
 }
 
 const image = async (type = 'png') => (type === 'png' ? createCanvas(8, 8).encode('png') : createCanvas(8, 8).encode('jpeg', 80));
@@ -166,6 +168,64 @@ describe('submitting an application', () => {
   });
 });
 
+describe('submitting with an email that already has an account (BR-139)', () => {
+  const taken = async () => {
+    const ctx = setup();
+    await ctx.users.create({ data: { email: 'owner@example.com' } });
+    return ctx;
+  };
+
+  it('answers like a success, creates nothing, keeps no file and only mails that address', async () => {
+    const { service, applications, registrationDocument, outbox, audits, files, emails } = await taken();
+    const result = await service.submit(form({ representativeEmail: '  Owner@Example.COM ' }), await evidence(), '4.4.4.4');
+    assert.deepEqual(result, SUBMIT_RESPONSE);
+    assert.equal(applications.rows.length, 0);
+    assert.equal(registrationDocument.rows.length, 0);
+    assert.equal(audits.rows.length, 0);
+    assert.equal(files.size, 0);
+    assert.deepEqual(outbox.rows.map((row) => [row.recipient, row.template, row.payload]), [['owner@example.com', 'REGISTRATION_EMAIL_IN_USE', {}]]);
+    assert.deepEqual(emails.sent, [outbox.rows[0].id]);
+  });
+
+  it('writes nothing to storage', async () => {
+    const { service, files } = await taken();
+    let writes = 0;
+    const set = files.set.bind(files);
+    files.set = (key, value) => { writes += 1; return set(key, value); };
+    await service.submit(form(), await evidence());
+    assert.equal(writes, 0);
+  });
+
+  it('counts towards the 3 per hour for the email and the 5 per hour for the IP', async () => {
+    const { service, users, outbox } = await taken();
+    for (let i = 0; i < 3; i++) await service.submit(form(), await evidence(), '9.9.9.9');
+    await assert.rejects(async () => service.submit(form(), await evidence(), '9.9.9.9'), (e) => code(e) === 'TOO_MANY_REQUESTS');
+    assert.equal(outbox.rows.length, 3, 'no fourth mail');
+    await users.create({ data: { email: 'second@example.com' } });
+    await service.submit(form({ representativeEmail: 'second@example.com' }), await evidence(), '9.9.9.9');
+    await assert.rejects(async () => service.submit(form({ representativeEmail: 'third@example.com' }), await evidence(), '9.9.9.9'), (e) => code(e) === 'TOO_MANY_REQUESTS');
+  });
+});
+
+describe('minimum answer time (BR-139)', () => {
+  const MIN = 250;
+  const timed = async (work) => { const started = performance.now(); await work().catch(() => undefined); return performance.now() - started; };
+
+  it('holds a new application, a repeat one, an email with an account and a refusal to the same floor', async () => {
+    const { service, users } = setup({ minMs: MIN });
+    await users.create({ data: { email: 'taken@example.com' } });
+    const upload = await evidence();
+    const cases = {
+      fresh: () => service.submit(form(), upload),
+      open: () => service.submit(form(), upload),
+      account: () => service.submit(form({ representativeEmail: 'taken@example.com' }), upload),
+      refused: () => service.submit(form({ taxCode: '1' }), upload),
+    };
+    // Timers may fire a few ms early.
+    for (const [name, work] of Object.entries(cases)) assert.ok((await timed(work)) >= MIN - 20, name);
+  });
+});
+
 describe('applicant tracking link', () => {
   async function submitted() {
     const ctx = setup();
@@ -183,6 +243,16 @@ describe('applicant tracking link', () => {
     const text = JSON.stringify(view);
     assert.equal(/storageKey|registration-documents|https?:|checksum|url/i.test(text), false);
     assert.equal(view.canSupplement, false);
+    assert.equal(view.approvalExpiresAt, null, 'the approval deadline is only shown once approved');
+  });
+
+  it('shows the approval deadline while APPROVED and the reason once EXPIRED', async () => {
+    const { service, token, app } = await submitted();
+    const deadline = new Date(Date.now() + 20 * 86_400_000);
+    Object.assign(app, { status: 'APPROVED', approvalExpiresAt: deadline });
+    assert.equal((await service.getTracking(token)).approvalExpiresAt.getTime(), deadline.getTime());
+    Object.assign(app, { status: 'EXPIRED', expiredReason: 'APPROVAL_TIMEOUT' });
+    await assert.rejects(() => service.getTracking(token), (e) => code(e) === 'TRACKING_CLOSED' && e.getResponse().expiredReason === 'APPROVAL_TIMEOUT');
   });
 
   it('is invalid for unknown tokens and for every final state', async () => {

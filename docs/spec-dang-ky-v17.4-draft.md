@@ -44,10 +44,9 @@ Trang kích hoạt luôn có hai đường: trả tháng đầu, hoặc dùng th
 | BR-96 | Gói mong muốn khi nộp bắt buộc và phải là gói trả phí. Không có `trialRequested`. |
 | BR-97 | Ba file minh chứng bắt buộc khi nộp. Định dạng kiểm bằng magic bytes, không theo đuôi file. Ảnh được mã hoá lại để bỏ EXIF. PDF chứa mã chủ động bị từ chối. |
 | BR-98 | Bắt buộc đồng ý xử lý dữ liệu cá nhân nhạy cảm. Lưu `consentVersion`, `consentAt`, `consentIp`. |
-| BR-99 | Đã bỏ: không dùng captcha. Chống lạm dụng dựa vào giới hạn theo IP (BR-100) và theo email (BR-117). |
-| BR-100 | Giới hạn theo IP cho nộp hồ sơ (5 lần mỗi giờ), đếm trong DB. Vượt giới hạn trả 429. |
+| BR-99 | Đã bỏ: không dùng captcha. Chống lạm dụng dựa vào giới hạn theo IP và theo email (BR-100). |
+| BR-100 | Giới hạn theo IP cho nộp hồ sơ (5 lần mỗi giờ), đếm trong DB. Vượt giới hạn trả 429. Không xác minh email nên giới hạn thêm theo email: tối đa 3 lần nộp mỗi giờ cho cùng một email (đếm theo băm SHA-256 của email, chỉ tính khi dữ liệu và file hợp lệ), vượt thì 429. Mục đích: không dùng form để làm ngập hộp thư người khác. Rủi ro còn lại: nộp trùng email đang có hồ sơ mở sẽ đổi link theo dõi, link cũ trong email của chủ email thật ngừng dùng được. |
 | BR-101, BR-102 | Đã bỏ: không còn OTP và vé xác minh email. Bảng `registration_email_otps` và `registration_email_tickets` được giữ lại (không xoá bằng migration); dòng cũ được job bảo trì dọn sau 1 ngày. |
-| BR-117 | Không xác minh email nên giới hạn thêm theo email: tối đa 3 lần nộp mỗi giờ cho cùng một email (đếm theo băm SHA-256 của email, chỉ tính khi dữ liệu và file hợp lệ), vượt thì 429. Mục đích: không dùng form để làm ngập hộp thư người khác. Rủi ro còn lại: nộp trùng email đang có hồ sơ mở sẽ đổi link theo dõi, link cũ trong email của chủ email thật ngừng dùng được. |
 | BR-103 | Mỗi email chỉ có một hồ sơ đang mở. Nộp trùng nhận phản hồi như thành công và được gửi lại link theo dõi. Không bao giờ báo "email đã tồn tại". |
 | BR-104 | Link theo dõi: token 256 bit, lưu băm, đổi mỗi lần gửi email chứa link, vô hiệu ở trạng thái cuối. Chỉ xem trạng thái, loại minh chứng đã nộp và ghi chú yêu cầu. Không trả file hay link file. |
 | BR-105 | Bổ sung chỉ khi `NEEDS_INFO`, chỉ đúng các loại được yêu cầu. File mới tạo version mới, bản cũ đánh dấu đã thay thế. Sau đó về `PENDING`. |
@@ -58,10 +57,13 @@ Trang kích hoạt luôn có hai đường: trả tháng đầu, hoặc dùng th
 | BR-110 | Mọi lần xem file minh chứng ghi `DOCUMENT_VIEWED` (ai, file nào, lúc nào). |
 | BR-111 | Duyệt cần checklist đủ năm mục đều đúng, lưu ảnh chụp trong nhật ký duyệt. |
 | BR-112 | Duyệt, từ chối, yêu cầu bổ sung là cập nhật có điều kiện theo trạng thái. Người thua nhận `ALREADY_HANDLED` kèm người xử lý. |
-| BR-113 | `GET activation` trả mã lỗi riêng: `INVALID`, `EXPIRED`, `ALREADY_ACTIVATED`, `CANCELLED`. |
+| BR-113 | `GET activation` trả mã lỗi riêng: `INVALID`, `EXPIRED` (kèm `maskedEmail`, `canResend`), `APPROVAL_EXPIRED`, `ALREADY_ACTIVATED`, `CANCELLED`. |
 | BR-114 | Nhật ký kích hoạt (dùng thử và trả phí) cho phép không có `actorUserId`, có `actorType` (`USER`, `APPLICANT`, `SYSTEM`). |
 | BR-115 | Email đăng ký (kích hoạt, tạo tài khoản chủ chuỗi, đã nhận hồ sơ, cần bổ sung, hủy, hết hạn) tự gửi lại tối đa 5 lần với khoảng cách tăng dần. Mọi dữ liệu người dùng trong email được escape HTML. |
-| BR-116 | Màn nhân viên nhận `emailDeliveryStatus` của email kích hoạt. |
+| BR-116 | Màn nhân viên nhận `emailDeliveryStatus` của email kích hoạt hoặc email nhắc (cái nào mới hơn). |
+| BR-118 | Hạn duyệt: hồ sơ `APPROVED` mà 30 ngày sau lúc duyệt (`approvalExpiresAt`) vẫn chưa kích hoạt thì chuyển `EXPIRED` với `expiredReason = APPROVAL_TIMEOUT` (`NEEDS_INFO` quá hạn ghi `NEEDS_INFO_TIMEOUT`). Mọi link được cấp có hạn `min(lúc cấp + 7 ngày, approvalExpiresAt)`. Trước khi hết hạn job kiểm QR tháng đầu với PayOS: đã trả thì kích hoạt, chưa trả thì huỷ QR; có khoản đang đối soát thì không hết hạn. Hết hạn đặt `closedAt` (bắt đầu 30 ngày giữ file), ghi `EXPIRE_APPROVAL` (SYSTEM) và gửi email kèm link nộp hồ sơ mới. Sau mốc này nhân viên gửi lại link hoặc đổi gói nhận 409 `APPROVAL_EXPIRED`. |
+| BR-119 | Email nhắc: khi link hiện tại còn ≤ 2 ngày, job cấp token mới (giữ nguyên hạn) và gửi `REGISTRATION_ACTIVATION_REMINDER`, mỗi link một lần (`dedupeKey`). Không nhắc khi link được cấp với ít hơn 2 ngày, email đầu chưa gửi được, hoặc đang có QR tháng đầu chờ/đối soát. |
+| BR-120 | Khách tự gửi lại link khi link hết hạn: `POST activation/resend { token }`, chỉ nhận token đang là link hiện tại của hồ sơ `APPROVED` còn trong hạn duyệt. Giới hạn 1 lần/10 phút và 3 lần/ngày theo hồ sơ, 10 lần/giờ theo IP (429 kèm `retryAfterSeconds`), tách khỏi ngân sách nộp hồ sơ. QR tháng đầu được kiểm với PayOS trước: đã trả thì kích hoạt và trả `ALREADY_ACTIVATED`; chưa xác nhận được thì 409 `PAYMENT_CHECK_PENDING`. Link mới chỉ gửi tới email trong hồ sơ; phản hồi chỉ có email che bớt và hạn mới. Nhật ký `RESEND_ACTIVATION` với `actorType = APPLICANT`. |
 
 BR-68 giữ nguyên nhưng được kiểm trong transaction của `activateTrial`, dựa trên sổ MST đã dùng thử (13 số lấy 10 số đầu; 12 số giữ nguyên). Vi phạm trả `TRIAL_ALREADY_USED`.
 

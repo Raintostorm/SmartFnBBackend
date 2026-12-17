@@ -23,7 +23,7 @@ const pending = (extra = {}) => ({
   representativePhone: '0901234567', taxCode: '0312345678', taxCodeKey: '0312345678', ...extra,
 });
 
-function setup(app = pending(), { reviewer = 'first-staff@example.com' } = {}) {
+function setup(app = pending(), { reviewer = 'first-staff@example.com', accounts = [] } = {}) {
   const applications = table([app]);
   const baseFindUnique = applications.findUnique;
   applications.findUnique = async (args) => {
@@ -41,11 +41,12 @@ function setup(app = pending(), { reviewer = 'first-staff@example.com' } = {}) {
     platformSupportAction: audits,
     emailOutbox: outbox,
     trialTaxCodeUsage: ledger,
+    // `OR` is what the activation duplicate check sends; the other callers filter by plain fields.
+    user: { count: async ({ where }) => accounts.filter((account) => (where.OR ?? [where]).some((clause) => Object.entries(clause).every(([key, value]) => account[key] === value))).length },
   };
   const prisma = {
     ...tx,
     servicePlan: { findFirst: async ({ where }) => (where.id === standard.id ? standard : null) },
-    user: { count: async () => 0 },
     $transaction: async (work) => work(tx),
   };
   const emails = fakeEmails();
@@ -110,6 +111,33 @@ describe('approving (BR-96)', () => {
       const { service } = setup(pending({ status, reviewedById: 'x' }));
       await assert.rejects(() => service.approveRegistrationApplication('app-1', { checklist }, 'staff-1'), (e) => code(e) === 'ALREADY_HANDLED', status);
     }
+  });
+
+  it('refuses an email that got an account after the application was submitted, and tells staff to reject (BR-139)', async () => {
+    const accounts = [];
+    const { service, applications, audits, outbox } = setup(pending(), { accounts });
+    accounts.push({ email: 'an@example.com', phone: null });
+    await assert.rejects(() => service.approveRegistrationApplication('app-1', { checklist }, 'staff-1'), (e) => e.getStatus() === 409 && code(e) === 'EMAIL_IN_USE' && /Từ chối/.test(e.getResponse().message));
+    assert.equal(applications.rows[0].status, 'PENDING');
+    assert.equal(audits.rows.length, 0);
+    assert.equal(outbox.rows.length, 0);
+  });
+
+  it('warns about a phone that already has an account and refuses to approve it (BR-139)', async () => {
+    const accounts = [{ email: 'someone@example.com', phone: '0901234567' }];
+    const { service, applications, audits } = setup(pending(), { accounts });
+    await assert.rejects(() => service.approveRegistrationApplication('app-1', { checklist }, 'staff-1'), (e) => e.getStatus() === 409 && code(e) === 'PHONE_IN_USE' && /Từ chối/.test(e.getResponse().message));
+    assert.equal(applications.rows[0].status, 'PENDING');
+    assert.equal(audits.rows.length, 0);
+
+    delete service.getRegistrationApplication; // setup() stubs it; here the real one is under test
+    service.taxCodeMatches = async () => [];
+    assert.equal((await service.getRegistrationApplication('app-1')).phoneInUse, true);
+    accounts.length = 0;
+    assert.equal((await service.getRegistrationApplication('app-1')).phoneInUse, false);
+    accounts.push({ phone: '0901234567' });
+    applications.rows[0].status = 'ACTIVATED';
+    assert.equal((await service.getRegistrationApplication('app-1')).phoneInUse, false, 'the number is now their own');
   });
 
   it('refuses a plan that is not available', async () => {
@@ -263,6 +291,38 @@ describe('activation link errors and BR-68', () => {
       throw new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002', clientVersion: 'test' });
     };
     await assert.rejects(() => service.activateTrial(token), (e) => code(e) === 'TRIAL_ALREADY_USED');
+  });
+
+  it('BR-113 refuses a trial when the email or phone already has an account: nothing is created, the trial is not spent', async () => {
+    for (const account of [{ email: pending().representativeEmail }, { phone: pending().representativePhone }]) {
+      const { service, applications, ledger, audits, outbox } = setup(pending(base), { accounts: [account] });
+      service.getTrialPlan = async () => ({ id: 'trial', monthlyPrice: new Prisma.Decimal(0) });
+      let provisioned = false;
+      service.provisionRegistration = async () => { provisioned = true; return 'mail'; };
+      await assert.rejects(() => service.activateTrial(token), (e) => e.getStatus() === 409 && code(e) === 'ACCOUNT_INFO_IN_USE');
+      assert.equal(provisioned, false);
+      assert.equal(applications.rows[0].status, 'APPROVED');
+      assert.equal(ledger.rows.length + audits.rows.length + outbox.rows.length, 0);
+    }
+  });
+
+  it('BR-113 an account created between the check and the insert gives the same code, not a server error', async () => {
+    const accounts = [];
+    const { service, ledger } = setup(pending(base), { accounts });
+    service.getTrialPlan = async () => ({ id: 'trial', monthlyPrice: new Prisma.Decimal(0) });
+    service.provisionRegistration = async () => {
+      accounts.push({ email: pending().representativeEmail });
+      throw new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002', clientVersion: 'test' });
+    };
+    await assert.rejects(() => service.activateTrial(token), (e) => code(e) === 'ACCOUNT_INFO_IN_USE');
+    assert.equal(ledger.rows.length, 0);
+  });
+
+  it('BR-113 the paid path answers the same code before creating any QR', async () => {
+    const { service, checkouts } = setup(pending(base), { accounts: [{ phone: pending().representativePhone }] });
+    service.config = fakeConfig({ PUBLIC_WEB_URL: 'http://localhost', PLATFORM_PAYOS_CLIENT_ID: 'c', PLATFORM_PAYOS_API_KEY: 'k', PLATFORM_PAYOS_CHECKSUM_KEY: 's' });
+    await assert.rejects(() => service.createActivationCheckout(token), (e) => e.getStatus() === 409 && code(e) === 'ACCOUNT_INFO_IN_USE');
+    assert.equal(checkouts.rows.length, 0);
   });
 
   it('a paid first month is not affected by the trial ledger', async () => {

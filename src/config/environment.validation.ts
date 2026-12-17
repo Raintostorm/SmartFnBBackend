@@ -48,6 +48,7 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
   const paymentExpiryBatchSize = Number(config.PAYMENT_EXPIRY_BATCH_SIZE ?? 100);
   const registrationJobsEnabledValue = String(config.REGISTRATION_JOBS_ENABLED ?? 'true').toLowerCase();
   const registrationJobsIntervalMs = Number(config.REGISTRATION_JOBS_INTERVAL_MS ?? 5 * 60_000);
+  const registrationSubmitMinMs = Number(config.REGISTRATION_SUBMIT_MIN_MS ?? 2000);
   const unpaidOrderCleanupEnabledValue = String(config.UNPAID_ORDER_CLEANUP_ENABLED ?? 'true').toLowerCase();
   const unpaidOrderCleanupIntervalMs = Number(config.UNPAID_ORDER_CLEANUP_INTERVAL_MS ?? 5 * 60_000);
   const unpaidOrderTtlMinutes = Number(config.UNPAID_ORDER_TTL_MINUTES ?? 30);
@@ -73,6 +74,9 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
   }
   if (!Number.isInteger(registrationJobsIntervalMs) || registrationJobsIntervalMs < 10_000) {
     throw new Error('REGISTRATION_JOBS_INTERVAL_MS must be an integer of at least 10000.');
+  }
+  if (!Number.isInteger(registrationSubmitMinMs) || registrationSubmitMinMs < 0 || registrationSubmitMinMs > 30_000) {
+    throw new Error('REGISTRATION_SUBMIT_MIN_MS must be an integer from 0 to 30000.');
   }
 
   if (!validEnvironments.has(nodeEnv)) {
@@ -254,6 +258,7 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     EMAIL_FROM: emailFrom,
     REGISTRATION_JOBS_ENABLED: registrationJobsEnabledValue === 'true',
     REGISTRATION_JOBS_INTERVAL_MS: registrationJobsIntervalMs,
+    REGISTRATION_SUBMIT_MIN_MS: registrationSubmitMinMs,
     PAYMENT_EXPIRY_JOB_ENABLED: paymentExpiryJobEnabledValue === 'true',
     PAYMENT_EXPIRY_JOB_INTERVAL_MS: paymentExpiryJobIntervalMs,
     PAYMENT_EXPIRY_BATCH_SIZE: paymentExpiryBatchSize,

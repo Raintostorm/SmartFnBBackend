@@ -299,6 +299,11 @@ enum RegistrationApplicationStatus {
   EXPIRED
 }
 
+enum RegistrationExpiredReason {
+  NEEDS_INFO_TIMEOUT
+  APPROVAL_TIMEOUT
+}
+
 enum RegistrationBusinessType {
   ENTERPRISE
   HOUSEHOLD
@@ -760,32 +765,38 @@ model RegistrationApplication {
   activatedAt            DateTime?                     @map("activated_at") @db.Timestamptz(6)
   /// When the current activation link was issued (approve, change plan, resend) — PS-01 follow-up list.
   activationSentAt       DateTime?                     @map("activation_sent_at") @db.Timestamptz(6)
+  /// When the current activation link was issued (approve, change plan, resend by staff or applicant, reminder).
+  activationIssuedAt     DateTime?                     @map("activation_issued_at") @db.Timestamptz(6)
   /// Last time the current activation link was opened on the public activation page.
-  activationLastOpenedAt DateTime?                  @map("activation_last_opened_at") @db.Timestamptz(6)
-  businessType        RegistrationBusinessType      @default(ENTERPRISE) @map("business_type")
+  activationLastOpenedAt DateTime?                     @map("activation_last_opened_at") @db.Timestamptz(6)
+  businessType           RegistrationBusinessType      @default(ENTERPRISE) @map("business_type")
   /// Null only for applications submitted before v17.4.
-  expectedBranchCount Int?                          @map("expected_branch_count")
+  expectedBranchCount    Int?                          @map("expected_branch_count")
   /// Tax code digits without the 3-digit branch suffix (10 or 12 digits): BR-68 trial ledger key.
-  taxCodeKey          String?                       @map("tax_code_key") @db.VarChar(20)
-  consentVersion      String?                       @map("consent_version") @db.VarChar(40)
-  consentAt           DateTime?                     @map("consent_at") @db.Timestamptz(6)
-  consentIp           String?                       @map("consent_ip") @db.VarChar(64)
+  taxCodeKey             String?                       @map("tax_code_key") @db.VarChar(20)
+  consentVersion         String?                       @map("consent_version") @db.VarChar(40)
+  consentAt              DateTime?                     @map("consent_at") @db.Timestamptz(6)
+  consentIp              String?                       @map("consent_ip") @db.VarChar(64)
   /// Applicant tracking link (BR-95): only the SHA-256 hash is stored; rotated whenever a new link is emailed.
-  trackingTokenHash   String?                       @unique @map("tracking_token_hash") @db.VarChar(64)
-  needsInfoTypes      Json?                         @map("needs_info_types")
-  needsInfoNote       String?                       @map("needs_info_note") @db.VarChar(1000)
-  needsInfoAt         DateTime?                     @map("needs_info_at") @db.Timestamptz(6)
-  needsInfoExpiresAt  DateTime?                     @map("needs_info_expires_at") @db.Timestamptz(6)
+  trackingTokenHash      String?                       @unique @map("tracking_token_hash") @db.VarChar(64)
+  needsInfoTypes         Json?                         @map("needs_info_types")
+  needsInfoNote          String?                       @map("needs_info_note") @db.VarChar(1000)
+  needsInfoAt            DateTime?                     @map("needs_info_at") @db.Timestamptz(6)
+  needsInfoExpiresAt     DateTime?                     @map("needs_info_expires_at") @db.Timestamptz(6)
   /// When the application reached a final state (rejected, cancelled, expired, activated): starts the 30-day document retention.
-  closedAt            DateTime?                     @map("closed_at") @db.Timestamptz(6)
-  status              RegistrationApplicationStatus @default(PENDING)
-  rejectionReason     String?                       @map("rejection_reason") @db.VarChar(1000)
-  reviewedById        String?                       @map("reviewed_by_id") @db.Uuid
-  reviewedAt          DateTime?                     @map("reviewed_at") @db.Timestamptz(6)
-  approvedChainId     String?                       @unique @map("approved_chain_id") @db.Uuid
-  ownerUserId         String?                       @unique @map("owner_user_id") @db.Uuid
-  createdAt           DateTime                      @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt           DateTime                      @updatedAt @map("updated_at") @db.Timestamptz(6)
+  closedAt               DateTime?                     @map("closed_at") @db.Timestamptz(6)
+  /// Approved applications must be activated before this moment (approval + 30 days); null on rows approved before this rule.
+  approvalExpiresAt      DateTime?                     @map("approval_expires_at") @db.Timestamptz(6)
+  /// Why the application is EXPIRED: no supplement in 7 days, or approved but never activated in 30 days.
+  expiredReason          RegistrationExpiredReason?    @map("expired_reason")
+  status                 RegistrationApplicationStatus @default(PENDING)
+  rejectionReason        String?                       @map("rejection_reason") @db.VarChar(1000)
+  reviewedById           String?                       @map("reviewed_by_id") @db.Uuid
+  reviewedAt             DateTime?                     @map("reviewed_at") @db.Timestamptz(6)
+  approvedChainId        String?                       @unique @map("approved_chain_id") @db.Uuid
+  ownerUserId            String?                       @unique @map("owner_user_id") @db.Uuid
+  createdAt              DateTime                      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime                      @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   requestedPlan       ServicePlan?            @relation(fields: [requestedPlanId], references: [id], onDelete: SetNull)
   approvedPlan        ServicePlan?            @relation("ApprovedRegistrationPlan", fields: [approvedPlanId], references: [id], onDelete: SetNull)
@@ -801,6 +812,7 @@ model RegistrationApplication {
   @@index([representativeEmail])
   @@index([status, needsInfoExpiresAt])
   @@index([status, closedAt])
+  @@index([status, approvalExpiresAt])
   @@map("registration_applications")
 }
 
@@ -937,16 +949,16 @@ model RegistrationCheckout {
 }
 
 model PlatformSupportAction {
-  id            String   @id @default(uuid()) @db.Uuid
+  id            String           @id @default(uuid()) @db.Uuid
   /// Null when the actor is the applicant (tracking/activation link) or the system (webhook, jobs).
-  actorUserId   String?  @map("actor_user_id") @db.Uuid
+  actorUserId   String?          @map("actor_user_id") @db.Uuid
   actorType     SupportActorType @default(USER) @map("actor_type")
-  applicationId String?  @map("application_id") @db.Uuid
-  chainId       String?  @map("chain_id") @db.Uuid
-  action        String   @db.VarChar(80)
-  note          String   @db.VarChar(1000)
+  applicationId String?          @map("application_id") @db.Uuid
+  chainId       String?          @map("chain_id") @db.Uuid
+  action        String           @db.VarChar(80)
+  note          String           @db.VarChar(1000)
   details       Json?
-  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
 
   actor       User?                    @relation("PlatformSupportActor", fields: [actorUserId], references: [id], onDelete: Restrict)
   application RegistrationApplication? @relation(fields: [applicationId], references: [id], onDelete: SetNull)

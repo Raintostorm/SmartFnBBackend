@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, GoneException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { Prisma } from '../../../generated/prisma/client.js';
 import { PrismaService } from '../../../database/prisma.service.js';
 import { EmailOutboxService } from '../../email/email-outbox.service.js';
@@ -54,7 +55,20 @@ export class RegistrationIntakeService {
     };
   }
 
+  /**
+   * BR-139: every attempt, accepted or refused, answers no sooner than the same floor, so the response time does not
+   * say whether the email has an account or an open application. Work that outlasts the floor is not hidden.
+   */
   async submit(dto: SubmitRegistrationDto, files: FileMap, ipAddress?: string) {
+    const floor = sleep(Number(this.config.get('REGISTRATION_SUBMIT_MIN_MS', 2000)));
+    try {
+      return await this.receive(dto, files, ipAddress);
+    } finally {
+      await floor;
+    }
+  }
+
+  private async receive(dto: SubmitRegistrationDto, files: FileMap, ipAddress?: string) {
     await this.ipLimit.hit(ipAddress, 'SUBMIT');
     if (dto.consentVersion !== CONSENT_VERSION) {
       throw new BadRequestException(apiError('CONSENT_VERSION_MISMATCH', 'Nội dung đồng ý đã thay đổi. Vui lòng tải lại trang và xác nhận lại.', { consentVersion: CONSENT_VERSION }));
@@ -70,10 +84,12 @@ export class RegistrationIntakeService {
     const email = normalizeEmail(dto.representativeEmail);
     // Files are checked before anything is stored, whether or not this email already has an application (same behaviour either way).
     const prepared = await this.documents.prepareAll(this.documents.pickFiles(files, DOCUMENT_TYPES));
-    // BR-117: counted only once the submission is otherwise acceptable, so fixing a typo does not use up the allowance.
+    // BR-100: counted only once the submission is otherwise acceptable, so fixing a typo does not use up the allowance.
     await this.ipLimit.hitEmail(email);
 
     const openBefore = await this.prisma.registrationApplication.findFirst({ where: { representativeEmail: email, status: { in: [...OPEN_STATUSES] } }, select: { id: true } });
+    // BR-139: an address that already has an account gets no application; only its mailbox is told.
+    if (!openBefore && (await this.prisma.user.count({ where: { email } })) > 0) return this.answerAccountHolder(email);
     const stored = openBefore ? [] : await this.documents.store(prepared);
     const trackingToken = newToken();
     const now = new Date();
@@ -127,6 +143,17 @@ export class RegistrationIntakeService {
     return SUBMIT_RESPONSE;
   }
 
+  /** BR-139: nothing is stored for an address that already has an account; its mailbox is told how to sign in. */
+  private async answerAccountHolder(email: string) {
+    // Nothing the sender typed goes into this mail: it may be read by someone who never filled in the form.
+    const queued = await this.prisma.emailOutbox.create({
+      data: { recipient: email, subject: 'Email này đã được dùng cho một tài khoản Smart F&B', template: 'REGISTRATION_EMAIL_IN_USE', payload: {} },
+      select: { id: true },
+    });
+    await this.emails.deliver(queued.id).catch(() => undefined);
+    return SUBMIT_RESPONSE;
+  }
+
   private documentRow(file: StoredDocument) {
     return { type: file.type, version: 1, storageKey: file.storageKey, mimeType: file.mimeType, sizeBytes: file.data.length, checksum: file.checksum };
   }
@@ -165,7 +192,7 @@ export class RegistrationIntakeService {
     if (!application) throw new NotFoundException(apiError('INVALID', 'Liên kết theo dõi không hợp lệ hoặc đã hết hiệu lực.'));
     if (!(OPEN_STATUSES as readonly string[]).includes(application.status)) {
       // The link still identifies the application but serves nothing; the holder only learns that it is closed and how.
-      throw new GoneException(apiError('TRACKING_CLOSED', 'Hồ sơ đã kết thúc nên liên kết theo dõi không còn dùng được.', { status: application.status }));
+      throw new GoneException(apiError('TRACKING_CLOSED', 'Hồ sơ đã kết thúc nên liên kết theo dõi không còn dùng được.', { status: application.status, expiredReason: application.expiredReason ?? null }));
     }
     return application;
   }
@@ -186,6 +213,8 @@ export class RegistrationIntakeService {
       expectedBranchCount: application.expectedBranchCount,
       requestedPlan: application.requestedPlan,
       submittedAt: application.createdAt,
+      // Only while waiting for activation: the date by which the application must be activated (30 days after approval).
+      approvalExpiresAt: application.status === 'APPROVED' ? application.approvalExpiresAt : null,
       documents: documents.map((document) => ({ type: document.type, version: document.version, uploadedAt: document.uploadedAt })),
       needsInfo: needsInfo ? { documentTypes: application.needsInfoTypes, note: application.needsInfoNote, expiresAt: application.needsInfoExpiresAt } : null,
       canSupplement: Boolean(needsInfo),
