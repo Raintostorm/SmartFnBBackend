@@ -16,7 +16,7 @@ import { fakeConfig, fakeEmails, table } from './helpers/registration-fakes.mjs'
 
 const sha = (value) => createHash('sha256').update(value).digest('hex');
 const code = (error) => error.getResponse().code;
-const standard = { id: 'standard', code: 'STANDARD', name: 'Tiêu chuẩn', isActive: true, monthlyPrice: new Prisma.Decimal(500000) };
+const standard = { id: 'standard', code: 'STANDARD', name: 'Tiêu chuẩn', isActive: true, trialEnabled: true, monthlyPrice: new Prisma.Decimal(500000) };
 const checklist = { mstActive: true, businessNameMatches: true, representativeMatchesId: true, idCardValid: true, noDuplicateConcern: true };
 const pending = (extra = {}) => ({
   id: 'app-1', applicationCode: 'APP-1', status: 'PENDING', requestedPlanId: 'standard', businessName: 'Quán <b>Test</b>', representativeName: 'An', representativeEmail: 'an@example.com',
@@ -56,33 +56,19 @@ function setup(app = pending(), { reviewer = 'first-staff@example.com', accounts
   return { service, applications, checkouts, audits, outbox, ledger, emails, trialPlan };
 }
 
-describe('approving an application that asks for the trial', () => {
-  const asksTrial = () => pending({ requestedPlanId: 'trial' });
-
-  it('approves the trial and mails price 0', async () => {
-    const { service, applications, outbox } = setup(asksTrial());
-    await service.approveRegistrationApplication('app-1', { planId: 'trial', checklist }, 'staff-1');
-    assert.equal(applications.rows[0].status, 'APPROVED');
-    assert.equal(applications.rows[0].approvedPlanId, 'trial');
-    assert.equal(outbox.rows[0].payload.monthlyPrice, 0);
+describe('approving an old application that asked for the stand-alone trial plan', () => {
+  it('needs a paid plan instead', async () => {
+    const { service, applications } = setup(pending({ requestedPlanId: 'trial' }));
+    await assert.rejects(() => service.approveRegistrationApplication('app-1', { checklist }, 'staff-1'), /Chọn một gói trả phí/);
+    assert.equal(applications.rows[0].status, 'PENDING');
+    await service.approveRegistrationApplication('app-1', { planId: 'standard', checklist }, 'staff-1');
+    assert.equal(applications.rows[0].approvedPlanId, 'standard');
   });
 
-  it('refuses the trial when the tax code had one or the trial is off; staff can approve a paid plan instead', async () => {
-    const used = setup(asksTrial());
-    used.ledger.rows.push({ taxCodeKey: '0312345678' });
-    await assert.rejects(() => used.service.approveRegistrationApplication('app-1', { checklist }, 'staff-1'), (e) => e.getStatus() === 409 && code(e) === 'TRIAL_ALREADY_USED');
-    assert.equal(used.applications.rows[0].status, 'PENDING');
-    await used.service.approveRegistrationApplication('app-1', { planId: 'standard', checklist }, 'staff-1');
-    assert.equal(used.applications.rows[0].approvedPlanId, 'standard');
-
-    const off = setup(asksTrial());
-    off.trialPlan.isActive = false;
-    await assert.rejects(() => off.service.approveRegistrationApplication('app-1', { checklist }, 'staff-1'), (e) => code(e) === 'TRIAL_NOT_OFFERED');
-  });
-
-  it('a request for a paid plan cannot be turned into a trial', async () => {
-    const { service } = setup();
-    await assert.rejects(() => service.approveRegistrationApplication('app-1', { planId: 'trial', checklist }, 'staff-1'), /plan selected by the applicant/);
+  it('the approval e-mail says whether the plan comes with a trial', async () => {
+    const { service, outbox } = setup();
+    await service.approveRegistrationApplication('app-1', { checklist }, 'staff-1');
+    assert.equal(outbox.rows[0].payload.trialOffered, true);
   });
 });
 
@@ -297,20 +283,14 @@ describe('activation link errors and BR-68', () => {
     assert.equal(used.applications.rows[0].activationLastOpenedAt instanceof Date, true);
   });
 
-  it('switching the trial plan off hides the trial and refuses it, without spending the tax code', async () => {
-    const { service, trialPlan, ledger, applications } = setup(pending(base));
-    trialPlan.isActive = false;
+  it('a plan without a trial hides it and refuses it, without spending the tax code', async () => {
+    const { service, ledger, applications } = setup(pending({ ...base, approvedPlan: { ...base.approvedPlan, trialEnabled: false } }));
     const view = await service.getActivation(token);
     assert.deepEqual(view.options, { paid: true, trial: false });
     assert.equal(view.trialUnavailableReason, 'TRIAL_NOT_OFFERED');
     await assert.rejects(() => service.activateTrial(token), (e) => e.getStatus() === 409 && code(e) === 'TRIAL_NOT_OFFERED');
     assert.equal(ledger.rows.length, 0);
     assert.equal(applications.rows[0].status, 'APPROVED');
-  });
-
-  it('an approved trial offers no first-month payment', async () => {
-    const { service } = setup(pending({ ...base, approvedPlanId: 'trial', approvedPlan: { id: 'trial', code: 'TRIAL', name: 'Dùng thử 14 ngày', isActive: true, monthlyPrice: new Prisma.Decimal(0) } }));
-    assert.deepEqual((await service.getActivation(token)).options, { paid: false, trial: true });
   });
 
   it('BR-68 uses the base of a 13-digit tax code, so the branch suffix does not dodge it', async () => {
@@ -322,7 +302,6 @@ describe('activation link errors and BR-68', () => {
   it('blocks a second trial for the same tax code inside the activation transaction', async () => {
     const { service, ledger, audits, outbox } = setup(pending(base));
     ledger.rows.push({ taxCodeKey: '0312345678' });
-    service.getTrialPlan = async () => ({ id: 'trial', monthlyPrice: new Prisma.Decimal(0) });
     let provisioned = false;
     service.provisionRegistration = async () => { provisioned = true; return 'mail'; };
     await assert.rejects(() => service.activateTrial(token), (e) => e.getStatus() === 409 && code(e) === 'TRIAL_ALREADY_USED');
@@ -332,7 +311,6 @@ describe('activation link errors and BR-68', () => {
 
   it('a concurrent activation that wins the unique key makes the loser answer TRIAL_ALREADY_USED', async () => {
     const { service, ledger } = setup(pending(base));
-    service.getTrialPlan = async () => ({ id: 'trial', monthlyPrice: new Prisma.Decimal(0) });
     service.provisionRegistration = async () => {
       ledger.rows.push({ taxCodeKey: '0312345678' }); // the other activation committed first
       throw new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002', clientVersion: 'test' });
@@ -343,7 +321,6 @@ describe('activation link errors and BR-68', () => {
   it('BR-113 refuses a trial when the email or phone already has an account: nothing is created, the trial is not spent', async () => {
     for (const account of [{ email: pending().representativeEmail }, { phone: pending().representativePhone }]) {
       const { service, applications, ledger, audits, outbox } = setup(pending(base), { accounts: [account] });
-      service.getTrialPlan = async () => ({ id: 'trial', monthlyPrice: new Prisma.Decimal(0) });
       let provisioned = false;
       service.provisionRegistration = async () => { provisioned = true; return 'mail'; };
       await assert.rejects(() => service.activateTrial(token), (e) => e.getStatus() === 409 && code(e) === 'ACCOUNT_INFO_IN_USE');
@@ -356,7 +333,6 @@ describe('activation link errors and BR-68', () => {
   it('BR-113 an account created between the check and the insert gives the same code, not a server error', async () => {
     const accounts = [];
     const { service, ledger } = setup(pending(base), { accounts });
-    service.getTrialPlan = async () => ({ id: 'trial', monthlyPrice: new Prisma.Decimal(0) });
     service.provisionRegistration = async () => {
       accounts.push({ email: pending().representativeEmail });
       throw new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002', clientVersion: 'test' });

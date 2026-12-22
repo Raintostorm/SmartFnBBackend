@@ -907,6 +907,8 @@ model ServicePlan {
   maxTables                    Int      @map("max_tables")
   brandingEnabled              Boolean  @default(false) @map("branding_enabled")
   multiBranchComparisonEnabled Boolean  @default(false) @map("multi_branch_comparison_enabled")
+  /// A business approved for this plan may try it for 14 days, with the limits and features of this plan.
+  trialEnabled                 Boolean  @default(false) @map("trial_enabled")
   isActive                     Boolean  @default(true) @map("is_active")
   createdAt                    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt                    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)

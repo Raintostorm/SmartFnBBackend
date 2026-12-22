@@ -12,6 +12,7 @@ import { PlanQuotaService } from '../dist/modules/subscription/plan-quota.servic
 import { SubscriptionScheduleService } from '../dist/modules/subscription/subscription-schedule.service.js';
 import { BranchesService } from '../dist/modules/branches/branches.service.js';
 import { dueMilestone, SubscriptionInvoiceWorker, vnDaysUntil } from '../dist/modules/platform-billing/subscription-invoice.worker.js';
+import { effectiveLimits } from '../dist/modules/subscription/subscription-usage.js';
 import { ADVANCED, BASIC, CATALOG, chainFake, DAY, STANDARD, TRIAL } from './helpers/subscription-fake.mjs';
 
 const conflict = (code) => (error) => {
@@ -75,6 +76,19 @@ describe('v17.1 catalog arithmetic (13.1, 31.2, BR-91, BR-92)', () => {
 });
 
 describe('One quota rule for the whole backend', () => {
+  it('a trial has the limits of the plan being tried, also after it has run out', async () => {
+    const day = 86_400_000;
+    const trialPeriod = (endsIn) => ({ startsAt: new Date(Date.now() - 14 * day), endsAt: new Date(Date.now() + endsIn), planId: 'trial', planCode: 'TRIAL', planName: 'Dùng thử · Nâng cao', branchLimit: 10, accountLimit: 90, extraBranches: 0, accountPacks: 0, brandingEnabled: true, multiBranchComparisonEnabled: true });
+    for (const endsIn of [day, -day]) {
+      const { client } = chainFake({ subscription: { planId: 'trial', expiresAt: new Date(Date.now() + endsIn) }, periods: [trialPeriod(endsIn)] });
+      const limits = await effectiveLimits(client, 'chain');
+      assert.deepEqual([limits.planCode, limits.planName, limits.branchLimit, limits.accountLimit, limits.brandingEnabled], ['TRIAL', 'Dùng thử · Nâng cao', 10, 90, true]);
+    }
+    // A paid plan without a running period still falls back to the live plan.
+    const paid = chainFake({ periods: [{ ...trialPeriod(-day), planCode: 'BASIC' }] });
+    assert.equal((await effectiveLimits(paid.client, 'chain')).branchLimit, 3);
+  });
+
   it('counts Brand Managers, staff and pending invitations, not locked or cancelled accounts', async () => {
     const { client } = chainFake({
       owners: 1,

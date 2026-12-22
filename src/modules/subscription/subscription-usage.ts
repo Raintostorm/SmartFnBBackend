@@ -138,10 +138,16 @@ export async function effectiveLimits(
     },
   });
   if (!subscription) return null;
-  const period = await client.subscriptionPeriod.findFirst({
+  const running = await client.subscriptionPeriod.findFirst({
     where: { subscriptionId: subscription.id, startsAt: { lte: now }, endsAt: { gt: now } },
     orderBy: { startsAt: 'desc' },
   });
+  // The TRIAL row has no limits of its own: a trial that has run out still shows those of the plan that was tried.
+  const period =
+    running ??
+    (subscription.plan.code === 'TRIAL'
+      ? await client.subscriptionPeriod.findFirst({ where: { subscriptionId: subscription.id, startsAt: { lte: now } }, orderBy: { startsAt: 'desc' } })
+      : null);
   if (period) {
     return {
       source: 'PERIOD',

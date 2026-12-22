@@ -144,15 +144,12 @@ describe('submitting an application', () => {
     assert.equal(applications.rows[0].expectedBranchCount ?? null, null);
   });
 
-  it('only accepts a plan on sale (the trial included) and the current consent version', async () => {
+  it('only accepts a paid plan on sale and the current consent version', async () => {
     const { service, applications } = setup();
-    trial.isActive = false;
     await assert.rejects(async () => service.submit(form({ requestedPlanId: trial.id }), await evidence()), (e) => code(e) === 'PLAN_INVALID');
-    trial.isActive = true;
     await assert.rejects(async () => service.submit(form({ requestedPlanId: 'missing' }), await evidence()), (e) => code(e) === 'PLAN_INVALID');
     await assert.rejects(async () => service.submit(form({ consentVersion: 'old' }), await evidence()), (e) => code(e) === 'CONSENT_VERSION_MISMATCH');
-    await service.submit(form({ requestedPlanId: trial.id }), await evidence());
-    assert.equal(applications.rows[0].requestedPlanId, trial.id);
+    assert.equal(applications.rows.length, 0);
   });
 
   it('answers a repeat submission for an open application exactly like a new one, rotating the tracking link and keeping no new files', async () => {

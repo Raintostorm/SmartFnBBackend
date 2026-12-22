@@ -169,7 +169,7 @@ export class RegistrationMaintenanceWorker implements OnModuleInit, OnModuleDest
       try {
         const emailId = await this.prisma.$transaction(async (tx) => {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${id}))`;
-          const application = await tx.registrationApplication.findUnique({ where: { id }, include: { approvedPlan: { select: { name: true, monthlyPrice: true } } } });
+          const application = await tx.registrationApplication.findUnique({ where: { id }, include: { approvedPlan: { select: { name: true, monthlyPrice: true, trialEnabled: true } } } });
           const expiresAt = application?.activationExpiresAt;
           if (!application || application.status !== 'APPROVED' || !expiresAt || !application.activationSentAt) return null;
           if (expiresAt <= now || expiresAt.getTime() - now.getTime() > ACTIVATION_REMINDER_BEFORE_MS) return null;
@@ -192,6 +192,7 @@ export class RegistrationMaintenanceWorker implements OnModuleInit, OnModuleDest
                 expiresAt: expiresAt.toISOString(),
                 planName: application.approvedPlan?.name,
                 monthlyPrice: application.approvedPlan ? Number(application.approvedPlan.monthlyPrice) : undefined,
+                trialOffered: application.approvedPlan?.trialEnabled,
               },
             },
             select: { id: true },

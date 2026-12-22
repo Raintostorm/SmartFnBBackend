@@ -64,6 +64,10 @@ it('activates a Basic trial once, provisions Owner after the choice, and emails 
   };
   const ledger = [];
   const audits = [];
+  const approvedPlan = {
+    id: app.approvedPlanId, code: 'STANDARD', name: 'Tiêu chuẩn', isActive: true, trialEnabled: true, monthlyPrice: new Prisma.Decimal(250000), maxBranches: 6, maxAccounts: 55,
+    extraBranchAccounts: 8, extraBranchPrice: 5000, extraAccountPackPrice: 50000, extraBranchEnabled: true, brandingEnabled: true, multiBranchComparisonEnabled: true,
+  };
   const tx = {
     $executeRaw: async () => 1,
     registrationApplication: {
@@ -87,23 +91,14 @@ it('activates a Basic trial once, provisions Owner after the choice, and emails 
       assert.equal('setupToken' in data.payload, false);
       return { id: 'email-1' };
     } },
-    servicePlan: {
-      findUniqueOrThrow: async () => ({
-        id: 'trial', code: 'TRIAL', name: 'Dùng thử', monthlyPrice: new Prisma.Decimal(0), maxBranches: 3, maxAccounts: 30,
-        extraBranchAccounts: 8, extraBranchPrice: 0, extraAccountPackPrice: 0, extraBranchEnabled: false, brandingEnabled: false, multiBranchComparisonEnabled: false,
-      }),
-    },
+    servicePlan: { findUniqueOrThrow: async ({ where }) => (where.code === 'TRIAL' ? { id: 'trial' } : approvedPlan) },
       subscriptionPeriod: {
         upsert: async ({ create }) => { periods.push({ id: `p${periods.length}`, appliedAt: null, ...create }); return periods.at(-1); },
         updateMany: async ({ data }) => { Object.assign(periods.at(-1), data); return { count: 1 }; },
       },
   };
   const prisma = {
-    registrationApplication: { findUnique: async () => status === 'APPROVED' ? { ...app, status } : null },
-    servicePlan: {
-      // Only TRIAL exists: activation must not read or copy another plan.
-      findUnique: async ({ where }) => (where.code === 'TRIAL' ? { id: 'trial', isActive: true, monthlyPrice: new Prisma.Decimal(0) } : null),
-    },
+    registrationApplication: { findUnique: async () => status === 'APPROVED' ? { ...app, approvedPlan, status } : null },
     trialTaxCodeUsage: tx.trialTaxCodeUsage,
     $transaction: async (work) => { const result = await work(tx); committed = true; return result; },
   };
@@ -115,11 +110,19 @@ it('activates a Basic trial once, provisions Owner after the choice, and emails 
   assert.equal(status, 'ACTIVATED');
   assert.equal(subscription.planId, 'trial');
   assert.equal(subscription.expiresAt.getTime() - subscription.startsAt.getTime(), 14 * 86_400_000);
-  // The trial period is frozen with the limits of the TRIAL plan itself and started immediately.
+  assert.equal(Number(subscription.monthlyPrice), 0);
+  // The trial period is frozen with the limits and features of the approved plan and started immediately.
   assert.equal(periods.length, 1);
   assert.equal(periods[0].source, 'TRIAL');
-  assert.equal(periods[0].branchLimit, 3);
-  assert.equal(periods[0].accountLimit, 30);
+  assert.equal(periods[0].branchLimit, 6);
+  assert.equal(periods[0].accountLimit, 55);
+  assert.equal(periods[0].brandingEnabled, true);
+  assert.equal(periods[0].multiBranchComparisonEnabled, true);
+  // Still a trial to billing, reminders and revenue; free, and named after the plan being tried.
+  assert.equal(periods[0].planCode, 'TRIAL');
+  assert.equal(periods[0].planId, 'trial');
+  assert.equal(periods[0].planName, 'Dùng thử · Tiêu chuẩn');
+  assert.equal(periods[0].monthlyPrice, 0);
   assert.ok(periods[0].appliedAt);
   // BR-68 ledger and BR-06 audit written in the same transaction.
   assert.deepEqual(ledger.map((row) => row.taxCodeKey), ['0312345678']);

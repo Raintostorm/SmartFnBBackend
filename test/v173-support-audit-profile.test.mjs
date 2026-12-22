@@ -211,7 +211,7 @@ test('awaiting-activation list separates "QR created" from "paid" and ignores ch
 test('opening the activation page records the last open time for the current link only', async () => {
   const updates = [];
   const app = { id: 'a1', status: 'APPROVED', activationExpiresAt: new Date(Date.now() + 60_000), requestedPlanId: 'basic', businessName: 'Quán', representativeEmail: 'a@example.com', approvedPlan: { code: 'BASIC' } };
-  const service = new PlatformAdminService({ registrationApplication: { findUnique: async () => app, updateMany: async (q) => { updates.push(q); return { count: 1 }; } }, servicePlan: { findUnique: async () => ({ id: 'trial', code: 'TRIAL', isActive: true }) } }, {}, {});
+  const service = new PlatformAdminService({ registrationApplication: { findUnique: async () => app, updateMany: async (q) => { updates.push(q); return { count: 1 }; } } }, {}, {});
   await service.getActivation('token-value');
   assert.equal(updates.length, 1);
   assert.equal(updates[0].where.id, 'a1');

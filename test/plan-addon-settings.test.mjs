@@ -72,35 +72,23 @@ describe('Platform Admin plan form rules', () => {
   });
 });
 
-describe('Trial plan is a plan of its own', () => {
-  const trial = { id: 'trial', code: 'TRIAL', name: 'Dùng thử 14 ngày', monthlyPrice: 0, maxBranches: 3, maxAccounts: 30, extraBranchEnabled: false, extraAccountPackEnabled: false, isActive: true };
+describe('Trial is switched on per plan', () => {
   const service = (existing) => {
     const saved = [];
     const prisma = { servicePlan: { count: async () => 1, findUniqueOrThrow: async () => existing, update: async ({ data }) => (saved.push(data), { ...existing, ...data }) } };
     return { s: new PlatformAdminService(prisma, {}, {}, {}, {}, {}), saved };
   };
 
-  it('admins edit its name, limits, features and sale switch', async () => {
-    const f = service(trial);
-    const dto = { code: 'TRIAL', name: 'Trải nghiệm', monthlyPrice: 0, maxBranches: 1, maxAccounts: 5, brandingEnabled: false, multiBranchComparisonEnabled: false, extraBranchEnabled: false, extraAccountPackEnabled: false, isActive: false };
-    await f.s.updateServicePlan('trial', dto);
-    assert.deepEqual(f.saved, [dto]);
+  it('saves the switch like any other plan setting', async () => {
+    const f = service({ ...base, extraAccountPackEnabled: false });
+    await f.s.updateServicePlan('basic', { trialEnabled: true });
+    assert.deepEqual(f.saved, [{ trialEnabled: true }]);
   });
 
-  it('keeps its code and stays free', async () => {
-    const f = service(trial);
-    await assert.rejects(f.s.updateServicePlan('trial', { code: 'FREE' }), /Không đổi được mã/);
-    await assert.rejects(f.s.updateServicePlan('trial', { monthlyPrice: 1000 }), /luôn miễn phí/);
+  it('the internal TRIAL row cannot be edited', async () => {
+    const f = service({ ...base, code: 'TRIAL', monthlyPrice: 0 });
+    await assert.rejects(f.s.updateServicePlan('trial', { maxBranches: 9 }), /dành riêng cho hệ thống/);
     assert.equal(f.saved.length, 0);
-  });
-
-  it('saves add-on settings under the same price rules as other plans', async () => {
-    const f = service(trial);
-    const dto = { extraBranchEnabled: true, extraBranchPrice: 50000, maxExtraBranches: 2, extraAccountPackEnabled: true, extraAccountPackPrice: 5000 };
-    await f.s.updateServicePlan('trial', dto);
-    assert.deepEqual(f.saved, [dto]);
-    await assert.rejects(f.s.updateServicePlan('trial', { extraBranchEnabled: true, extraBranchPrice: 0 }), /lớn hơn 0/);
-    assert.equal(f.saved.length, 1);
   });
 
   it('no other plan can take the TRIAL code', async () => {

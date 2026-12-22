@@ -260,6 +260,11 @@ export class CreateServicePlanDto {
   @IsBoolean()
   multiBranchComparisonEnabled!: boolean;
 
+  @ApiPropertyOptional({ default: false, description: 'Businesses approved for this plan may try it for 14 days, with its own limits and features' })
+  @IsOptional()
+  @IsBoolean()
+  trialEnabled?: boolean;
+
   @ApiPropertyOptional({ default: true, description: 'On sale: shown on the public registration form' })
   @IsOptional()
   @IsBoolean()

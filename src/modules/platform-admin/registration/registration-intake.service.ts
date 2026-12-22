@@ -78,8 +78,8 @@ export class RegistrationIntakeService {
       throw new BadRequestException(apiError('TAX_CODE_INVALID', dto.businessType === 'HOUSEHOLD' ? 'Mã số thuế gồm 10, 12 hoặc 13 chữ số.' : 'Mã số thuế gồm 10 hoặc 13 chữ số.'));
     }
     const plan = await this.prisma.servicePlan.findFirst({ where: { id: dto.requestedPlanId, isActive: true } });
-    // The trial can be requested too; whether the tax code may still use it is checked at approval, not told to the public here.
-    if (!plan || (plan.code !== 'TRIAL' && plan.monthlyPrice.lte(0))) {
+    // BR-96: a paid plan is chosen here; a trial of it is chosen later, on the activation page.
+    if (!plan || plan.code === 'TRIAL' || plan.monthlyPrice.lte(0)) {
       throw new BadRequestException(apiError('PLAN_INVALID', 'Vui lòng chọn một gói đang mở bán.'));
     }
     const email = normalizeEmail(dto.representativeEmail);

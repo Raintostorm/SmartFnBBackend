@@ -20,7 +20,7 @@ function world({ app = {}, checkouts = [] } = {}) {
   const now = Date.now();
   const application = {
     id: 'app-1', applicationCode: 'APP-1', status: 'APPROVED', businessName: 'Quán Cà Phê', representativeName: 'An', representativeEmail: 'baokhanh@gmail.com', representativePhone: '0900000000',
-    approvedPlanId: 'plan-1', approvedPlan: { id: 'plan-1', name: 'Tiêu chuẩn', monthlyPrice: 500000, isActive: true }, taxCodeKey: null, taxCode: null,
+    approvedPlanId: 'plan-1', approvedPlan: { id: 'plan-1', name: 'Tiêu chuẩn', monthlyPrice: 500000, isActive: true, trialEnabled: true }, taxCodeKey: null, taxCode: null,
     reviewedAt: new Date(now - 10 * DAY), approvalExpiresAt: new Date(now + 20 * DAY), activationTokenHash: sha('old-token'), activationExpiresAt: new Date(now - DAY),
     activationSentAt: new Date(now - 8 * DAY), activationIssuedAt: new Date(now - 8 * DAY), activationLastOpenedAt: null, expiredReason: null, closedAt: null, ...app,
   };
@@ -47,7 +47,6 @@ function world({ app = {}, checkouts = [] } = {}) {
     registrationIpAttempt,
     emailOutbox,
     trialTaxCodeUsage: { findUnique: async () => null },
-    servicePlan: { findUnique: async () => ({ id: 'trial', code: 'TRIAL', isActive: true }) },
   };
   // Transactions run one after another, like the advisory lock makes them.
   let chain = Promise.resolve();

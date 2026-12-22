@@ -65,6 +65,7 @@ const servicePlanSelect = {
   maxTables: true,
   brandingEnabled: true,
   multiBranchComparisonEnabled: true,
+  trialEnabled: true,
   isActive: true,
   createdAt: true,
   updatedAt: true,
@@ -89,6 +90,7 @@ const publicServicePlanSelect = {
   maxTables: true,
   brandingEnabled: true,
   multiBranchComparisonEnabled: true,
+  trialEnabled: true,
 } satisfies Prisma.ServicePlanSelect;
 
 @Injectable()
@@ -336,7 +338,7 @@ export class PlatformAdminService {
     }
 
     const overridesRequest = Boolean(application.requestedPlanId && dto.planId && dto.planId !== application.requestedPlanId);
-    // The applicant's choice stands, except a trial that can no longer be given: staff agree on a paid plan with them.
+    // The applicant's choice stands, except the old stand-alone trial plan: staff agree on a paid plan with them.
     if (overridesRequest && !(await this.isTrialPlanId(application.requestedPlanId!))) {
       throw new BadRequestException('Approve the plan selected by the applicant');
     }
@@ -344,14 +346,8 @@ export class PlatformAdminService {
     if (!planId) throw new BadRequestException('Select a service plan before approval');
     const plan = await this.prisma.servicePlan.findFirst({ where: { id: planId } });
     if (!plan) throw new NotFoundException('Active service plan not found');
-    if (plan.code === 'TRIAL') {
-      if (planId !== application.requestedPlanId) throw new BadRequestException('Chỉ duyệt gói dùng thử khi người nộp đã chọn gói này. Với gói trả phí, họ vẫn chọn dùng thử được ở trang kích hoạt.');
-      if (!plan.isActive) throw new ConflictException(apiError('TRIAL_NOT_OFFERED', 'Gói dùng thử đang ngừng bán. Hãy liên hệ người nộp và chọn một gói trả phí để duyệt.'));
-      if (!(await this.isTrialAvailable(application))) throw new ConflictException(apiError('TRIAL_ALREADY_USED', 'Mã số thuế này đã từng dùng thử. Hãy liên hệ người nộp và chọn một gói trả phí để duyệt.'));
-    } else {
-      if (!plan.isActive) throw new NotFoundException('Active service plan not found');
-      if (plan.monthlyPrice.lte(0)) throw new BadRequestException('Approve a paid plan or the free trial');
-    }
+    if (plan.code === 'TRIAL' || plan.monthlyPrice.lte(0)) throw new BadRequestException('Chọn một gói trả phí để duyệt. Nếu gói có kèm dùng thử, người nộp tự chọn dùng thử ở trang kích hoạt.');
+    if (!plan.isActive) throw new NotFoundException('Active service plan not found');
     // Last line of defence: the account may have been created after the application was submitted (BR-139).
     if ((await this.prisma.user.count({ where: { email: application.representativeEmail } })) > 0) {
       throw new ConflictException(apiError('EMAIL_IN_USE', 'Email người đại diện đã thuộc về một tài khoản Smart F&B (có thể được tạo sau khi hồ sơ được nộp). Không thể duyệt hồ sơ này: hãy Từ chối và ghi rõ lý do để người nộp đăng ký lại bằng email khác.'));
@@ -378,7 +374,7 @@ export class PlatformAdminService {
         recipient: application.representativeEmail,
         subject: 'Kích hoạt doanh nghiệp Smart F&B',
         template: 'REGISTRATION_ACTIVATION',
-        payload: { businessName: application.businessName, employeeName: application.representativeName, setupTokenEncrypted: this.emails.sealSetupToken(token), setupPath: '/activate', expiresAt: expiresAt.toISOString(), planName: plan.name, monthlyPrice: Number(plan.monthlyPrice) },
+        payload: { businessName: application.businessName, employeeName: application.representativeName, setupTokenEncrypted: this.emails.sealSetupToken(token), setupPath: '/activate', expiresAt: expiresAt.toISOString(), planName: plan.name, monthlyPrice: Number(plan.monthlyPrice), trialOffered: plan.trialEnabled },
       } });
     });
     if (!email) throw await this.alreadyHandled(id);
@@ -399,15 +395,14 @@ export class PlatformAdminService {
     // PS-01 / 30.3: Platform Staff sees when the current link was last opened. Best effort only.
     await this.prisma.registrationApplication.updateMany({ where: { id: application.id, activationTokenHash: this.hashToken(token) }, data: { activationLastOpenedAt: new Date() } }).catch(() => undefined);
     const taxCodeUnused = await this.isTrialAvailable(application);
-    const trialAvailable = taxCodeUnused && (await this.findTrialPlan()) !== null;
+    const trialAvailable = taxCodeUnused && this.planOffersTrial(application.approvedPlan);
     return {
       businessName: application.businessName,
       representativeEmail: application.representativeEmail,
       approvedPlan: application.approvedPlan,
       expiresAt: application.activationExpiresAt,
-      // A paid approval offers both ways; an approved TRIAL has nothing to pay. The trial button is hidden when the tax code already had one (BR-68)
-      // or when the platform has switched the trial plan off.
-      options: { paid: application.approvedPlan?.code !== 'TRIAL', trial: trialAvailable },
+      // The trial button is hidden when the tax code already had one (BR-68) or the approved plan comes without a trial.
+      options: { paid: true, trial: trialAvailable },
       trialAvailable,
       trialUnavailableReason: trialAvailable ? null : taxCodeUnused ? 'TRIAL_NOT_OFFERED' : 'TAX_CODE_ALREADY_TRIED',
       trialDays: 14,
@@ -416,7 +411,8 @@ export class PlatformAdminService {
 
   async activateTrial(token: string) {
     const application = await this.findActivation(token);
-    const trialPlan = await this.getTrialPlan();
+    const triedPlan = application.approvedPlan;
+    if (!triedPlan || !this.planOffersTrial(triedPlan)) throw new ConflictException(apiError('TRIAL_NOT_OFFERED', 'Gói đã duyệt không kèm dùng thử. Vui lòng chọn thanh toán tháng đầu.'));
     const emailId = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${application.id}))`;
       const fresh = await tx.registrationApplication.findUniqueOrThrow({ where: { id: application.id } });
@@ -429,7 +425,7 @@ export class PlatformAdminService {
       if (await this.isAccountInfoTaken(tx, fresh)) throw this.accountInfoInUse();
       // BR-68 inside the activation transaction; the unique key on the ledger also stops two concurrent activations.
       if (!(await this.isTrialAvailable(fresh, tx))) throw this.trialAlreadyUsed();
-      return this.provisionRegistration(tx, fresh, trialPlan, true, { type: 'APPLICANT' });
+      return this.provisionRegistration(tx, fresh, triedPlan, true, { type: 'APPLICANT' });
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).catch(async (error: unknown) => {
       // A concurrent activation with the same tax code can win the unique ledger key between our check and insert.
       if (error instanceof Prisma.PrismaClientKnownRequestError && (error.code === 'P2002' || error.code === 'P2034')) {
@@ -665,7 +661,7 @@ export class PlatformAdminService {
       const expiresAt = activationLinkExpiry(now, application.approvalExpiresAt);
       await tx.registrationApplication.update({ where: { id }, data: { approvedPlanId: planId, activationTokenHash: this.hashToken(token), activationExpiresAt: expiresAt, activationIssuedAt: now, activationSentAt: null, activationLastOpenedAt: null } });
       await tx.platformSupportAction.create({ data: { actorUserId, actorType: 'USER', applicationId: id, action: 'CHANGE_APPROVED_PLAN', note: note.trim(), details: { fromPlanId: application.approvedPlanId, toPlanId: planId, activationExpiresAt: expiresAt.toISOString() } } });
-      const email = await tx.emailOutbox.create({ data: { recipient: application.representativeEmail, subject: 'Cập nhật gói kích hoạt Smart F&B', template: 'REGISTRATION_ACTIVATION', payload: { businessName: application.businessName, employeeName: application.representativeName, setupTokenEncrypted: this.emails.sealSetupToken(token), setupPath: '/activate', expiresAt: expiresAt.toISOString(), planName: plan.name } } });
+      const email = await tx.emailOutbox.create({ data: { recipient: application.representativeEmail, subject: 'Cập nhật gói kích hoạt Smart F&B', template: 'REGISTRATION_ACTIVATION', payload: { businessName: application.businessName, employeeName: application.representativeName, setupTokenEncrypted: this.emails.sealSetupToken(token), setupPath: '/activate', expiresAt: expiresAt.toISOString(), planName: plan.name, monthlyPrice: Number(plan.monthlyPrice), trialOffered: plan.trialEnabled } } });
       return email.id;
     });
     await this.emails.deliver(emailId);
@@ -733,7 +729,7 @@ export class PlatformAdminService {
       await tx.registrationApplication.update({ where: { id }, data: { activationTokenHash: this.hashToken(token), activationExpiresAt: expiresAt, activationIssuedAt: now, activationSentAt: null, activationLastOpenedAt: null } });
       await tx.registrationCheckout.updateMany({ where: { applicationId: id, status: 'PENDING' }, data: { status: 'FAILED' } });
       await this.audit(tx, { actorType: options.actor.type, actorUserId: options.actor.userId ?? null, applicationId: id, action: 'RESEND_ACTIVATION', note: options.note, details: { activationExpiresAt: expiresAt.toISOString() } });
-      const email = await tx.emailOutbox.create({ data: { recipient: application.representativeEmail, subject: options.subject, template: 'REGISTRATION_ACTIVATION', payload: { businessName: application.businessName, employeeName: application.representativeName, setupTokenEncrypted: this.emails.sealSetupToken(token), setupPath: '/activate', expiresAt: expiresAt.toISOString(), planName: application.approvedPlan?.name, monthlyPrice: application.approvedPlan ? Number(application.approvedPlan.monthlyPrice) : undefined } } });
+      const email = await tx.emailOutbox.create({ data: { recipient: application.representativeEmail, subject: options.subject, template: 'REGISTRATION_ACTIVATION', payload: { businessName: application.businessName, employeeName: application.representativeName, setupTokenEncrypted: this.emails.sealSetupToken(token), setupPath: '/activate', expiresAt: expiresAt.toISOString(), planName: application.approvedPlan?.name, monthlyPrice: application.approvedPlan ? Number(application.approvedPlan.monthlyPrice) : undefined, trialOffered: application.approvedPlan?.trialEnabled } } });
       return { emailId: email.id, expiresAt, recipient: application.representativeEmail };
     });
     await this.emails.deliver(issued.emailId);
@@ -856,16 +852,22 @@ export class PlatformAdminService {
     const owner = await tx.owner.create({ data: { ownerCode: this.generateCode('OWN'), userId: user.id, firstName: names.firstName, lastName: names.lastName } });
     await tx.ownerChainAssignment.create({ data: { ownerId: owner.id, chainId: chain.id, assignedById: application.reviewedById } });
     await tx.businessBranding.create({ data: { chainId: chain.id, displayName: application.businessName } });
-    const subscription = await tx.businessSubscription.create({ data: { chainId: chain.id, planId: plan.id, monthlyPrice: plan.monthlyPrice, startsAt: now, expiresAt, trialStartedAt: trial ? now : null, trialEndsAt: trial ? expiresAt : null } });
-    // Freeze the first period like every later one (BR-72); trial periods carry the TRIAL limits.
+    // A trial is recorded on the internal TRIAL row (that is how billing, reminders and revenue tell it from a paid plan)
+    // but its period carries the limits and features of the plan being tried.
     const fullPlan = await tx.servicePlan.findUniqueOrThrow({ where: { id: plan.id } });
+    const trialRow = trial ? await tx.servicePlan.findUniqueOrThrow({ where: { code: 'TRIAL' }, select: { id: true } }) : null;
+    const subscribedPlanId = trialRow?.id ?? plan.id;
+    const periodPlan = trialRow ? { ...fullPlan, id: trialRow.id, code: 'TRIAL', name: `Dùng thử · ${fullPlan.name}`.slice(0, 100) } : fullPlan;
+    const monthlyPrice = trial ? new Prisma.Decimal(0) : plan.monthlyPrice;
+    const subscription = await tx.businessSubscription.create({ data: { chainId: chain.id, planId: subscribedPlanId, monthlyPrice, startsAt: now, expiresAt, trialStartedAt: trial ? now : null, trialEndsAt: trial ? expiresAt : null } });
+    // Freeze the first period like every later one (BR-72): later edits of the plan do not change a running trial.
     await this.schedule.recordPeriod(tx, {
-      subscriptionId: subscription.id, chainId: chain.id, plan: fullPlan, selection: { extraBranches: 0, accountPacks: 0 },
-      monthlyPrice: Math.round(Number(plan.monthlyPrice)), extraBranchPrice: 0, accountPackPrice: 0,
+      subscriptionId: subscription.id, chainId: chain.id, plan: periodPlan, selection: { extraBranches: 0, accountPacks: 0 },
+      monthlyPrice: Math.round(Number(monthlyPrice)), extraBranchPrice: 0, accountPackPrice: 0,
       startsAt: now, endsAt: expiresAt, invoiceId: null, source: trial ? 'TRIAL' : 'ACTIVATION', keepBranchIds: null, keepAccountIds: null,
     });
     await tx.subscriptionPeriod.updateMany({ where: { subscriptionId: subscription.id, startsAt: now }, data: { appliedAt: now } });
-    await tx.businessSubscriptionEvent.create({ data: { subscriptionId: subscription.id, type: SubscriptionEventType.CREATED, toPlanId: plan.id, changedById: application.reviewedById, note: trial ? 'Free trial chosen during activation' : 'First month paid through platform PayOS' } });
+    await tx.businessSubscriptionEvent.create({ data: { subscriptionId: subscription.id, type: SubscriptionEventType.CREATED, toPlanId: subscribedPlanId, changedById: application.reviewedById, note: trial ? `Free trial of plan ${fullPlan.code} chosen during activation` : 'First month paid through platform PayOS' } });
     if (trial) {
       // BR-68 ledger: one trial per tax code, enforced by the unique key even under concurrency.
       const key = application.taxCodeKey ?? taxCodeKeyFromStored(application.taxCode);
@@ -882,7 +884,7 @@ export class PlatformAdminService {
       applicationId: application.id,
       chainId: chain.id,
       action: trial ? 'ACTIVATE_TRIAL' : 'ACTIVATE_PAID',
-      note: trial ? 'Kích hoạt dùng thử 14 ngày' : 'Kích hoạt sau khi thanh toán tháng đầu',
+      note: trial ? `Kích hoạt dùng thử 14 ngày gói ${fullPlan.name}` : 'Kích hoạt sau khi thanh toán tháng đầu',
       details: { planId: plan.id, expiresAt: expiresAt.toISOString() },
     });
     return email.id;
@@ -1003,18 +1005,19 @@ export class PlatformAdminService {
     return { cancelled: true };
   }
 
+  /** The internal TRIAL row is not a plan to sell or edit; trials are switched on per plan with `trialEnabled`. */
   listServicePlans() {
     return this.prisma.servicePlan.findMany({
+      where: { code: { not: 'TRIAL' } },
       select: servicePlanSelect,
       orderBy: [{ isActive: 'desc' }, { monthlyPrice: 'asc' }],
     });
   }
 
-  /** Plans on sale. The registration form also asks for the free trial; price lists and upgrades do not. */
-  listPublicServicePlans(includeTrial = false) {
-    const paid = { isActive: true, code: { not: 'TRIAL' }, monthlyPrice: { gt: 0 } };
+  /** Plans on sale; `trialEnabled` tells whether a plan can be tried for 14 days first. */
+  listPublicServicePlans() {
     return this.prisma.servicePlan.findMany({
-      where: includeTrial ? { OR: [paid, { isActive: true, code: 'TRIAL' }] } : paid,
+      where: { isActive: true, code: { not: 'TRIAL' }, monthlyPrice: { gt: 0 } },
       select: publicServicePlanSelect,
       orderBy: [{ monthlyPrice: 'asc' }, { name: 'asc' }],
     });
@@ -1022,7 +1025,7 @@ export class PlatformAdminService {
 
   async createServicePlan(dto: CreateServicePlanDto) {
     if (dto.code === 'TRIAL') {
-      throw new BadRequestException('Mã TRIAL dành riêng cho gói dùng thử có sẵn. Hãy sửa gói đó hoặc dùng mã khác.');
+      throw new BadRequestException('Mã TRIAL dành riêng cho hệ thống. Hãy dùng mã khác; muốn cho dùng thử thì bật "Kèm dùng thử" ở từng gói.');
     }
     this.assertAddonPricing(dto);
     try {
@@ -1043,21 +1046,11 @@ export class PlatformAdminService {
       throw new BadRequestException('Bật bán gói tài khoản thì giá gói phải lớn hơn 0');
   }
 
-  /** TRIAL is edited like any plan, but its code is how trials are recognised, and a trial is free.
-   * Add-on settings can be saved like on any plan; addonViolation() still refuses to sell add-ons during a trial. */
-  private assertTrialPlanRules(currentCode: string, dto: UpdateServicePlanDto) {
-    if (currentCode !== 'TRIAL') {
-      if (dto.code === 'TRIAL') throw new BadRequestException('Mã TRIAL dành riêng cho gói dùng thử.');
-      return;
-    }
-    if (dto.code !== undefined && dto.code !== 'TRIAL') throw new BadRequestException('Không đổi được mã của gói dùng thử.');
-    if (dto.monthlyPrice !== undefined && dto.monthlyPrice !== 0) throw new BadRequestException('Gói dùng thử luôn miễn phí, giá phải là 0.');
-  }
-
   async updateServicePlan(id: string, dto: UpdateServicePlanDto) {
     await this.ensurePlanExists(id);
     const existing = await this.prisma.servicePlan.findUniqueOrThrow({ where: { id } });
-    this.assertTrialPlanRules(existing.code, dto);
+    if (existing.code === 'TRIAL' || dto.code === 'TRIAL')
+      throw new BadRequestException('Mã TRIAL dành riêng cho hệ thống. Muốn cho dùng thử thì bật "Kèm dùng thử" ở từng gói.');
     this.assertAddonPricing({ ...existing, ...dto });
     try {
       return await this.prisma.servicePlan.update({
@@ -1398,16 +1391,9 @@ export class PlatformAdminService {
     return (await this.prisma.servicePlan.findUnique({ where: { id }, select: { code: true } }))?.code === 'TRIAL';
   }
 
-  /** The free trial is a plan of its own: admins edit its limits and features, nothing is copied from another plan. */
-  private async findTrialPlan() {
-    const trial = await this.prisma.servicePlan.findUnique({ where: { code: 'TRIAL' } });
-    return trial?.isActive ? trial : null;
-  }
-
-  private async getTrialPlan() {
-    const trial = await this.findTrialPlan();
-    if (!trial) throw new ConflictException(apiError('TRIAL_NOT_OFFERED', 'Nền tảng đang tạm ngừng dùng thử. Vui lòng chọn thanh toán tháng đầu.'));
-    return trial;
+  /** 14 days free on the approved plan itself, if the admin switched that on for the plan. */
+  private planOffersTrial(plan: { isActive: boolean; trialEnabled: boolean } | null) {
+    return !!plan && plan.isActive && plan.trialEnabled;
   }
 
   private async ensurePlanExists(id: string): Promise<void> {
