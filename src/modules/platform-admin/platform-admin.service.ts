@@ -1043,7 +1043,8 @@ export class PlatformAdminService {
       throw new BadRequestException('Bật bán gói tài khoản thì giá gói phải lớn hơn 0');
   }
 
-  /** TRIAL is edited like any plan, but its code is how trials are recognised, and a trial is free with nothing to buy on top. */
+  /** TRIAL is edited like any plan, but its code is how trials are recognised, and a trial is free.
+   * Add-on settings can be saved like on any plan; addonViolation() still refuses to sell add-ons during a trial. */
   private assertTrialPlanRules(currentCode: string, dto: UpdateServicePlanDto) {
     if (currentCode !== 'TRIAL') {
       if (dto.code === 'TRIAL') throw new BadRequestException('Mã TRIAL dành riêng cho gói dùng thử.');
@@ -1051,7 +1052,6 @@ export class PlatformAdminService {
     }
     if (dto.code !== undefined && dto.code !== 'TRIAL') throw new BadRequestException('Không đổi được mã của gói dùng thử.');
     if (dto.monthlyPrice !== undefined && dto.monthlyPrice !== 0) throw new BadRequestException('Gói dùng thử luôn miễn phí, giá phải là 0.');
-    if (dto.extraBranchEnabled || dto.extraAccountPackEnabled) throw new BadRequestException('Gói dùng thử không bán thêm chi nhánh hay tài khoản.');
   }
 
   async updateServicePlan(id: string, dto: UpdateServicePlanDto) {

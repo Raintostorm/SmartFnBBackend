@@ -87,13 +87,20 @@ describe('Trial plan is a plan of its own', () => {
     assert.deepEqual(f.saved, [dto]);
   });
 
-  it('keeps its code, stays free and sells no add-ons', async () => {
+  it('keeps its code and stays free', async () => {
     const f = service(trial);
     await assert.rejects(f.s.updateServicePlan('trial', { code: 'FREE' }), /Không đổi được mã/);
     await assert.rejects(f.s.updateServicePlan('trial', { monthlyPrice: 1000 }), /luôn miễn phí/);
-    await assert.rejects(f.s.updateServicePlan('trial', { extraBranchEnabled: true, extraBranchPrice: 1000 }), /không bán thêm/);
-    await assert.rejects(f.s.updateServicePlan('trial', { extraAccountPackEnabled: true, extraAccountPackPrice: 1000 }), /không bán thêm/);
     assert.equal(f.saved.length, 0);
+  });
+
+  it('saves add-on settings under the same price rules as other plans', async () => {
+    const f = service(trial);
+    const dto = { extraBranchEnabled: true, extraBranchPrice: 50000, maxExtraBranches: 2, extraAccountPackEnabled: true, extraAccountPackPrice: 5000 };
+    await f.s.updateServicePlan('trial', dto);
+    assert.deepEqual(f.saved, [dto]);
+    await assert.rejects(f.s.updateServicePlan('trial', { extraBranchEnabled: true, extraBranchPrice: 0 }), /lớn hơn 0/);
+    assert.equal(f.saved.length, 1);
   });
 
   it('no other plan can take the TRIAL code', async () => {
