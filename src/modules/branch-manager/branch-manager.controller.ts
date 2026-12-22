@@ -67,9 +67,9 @@ export class BranchManagerController {
 
   @Put('receipt-settings')
   @ApiOperation({
-    summary: 'BM-08: Customize receipts of your branch (wifi, Google Maps review QR, footer note)',
+    summary: 'BM-08: Customize receipts of your branch (wifi, review link QR, footer note)',
     description:
-      'Omitted fields stay unchanged; null or an empty string removes the line. reviewUrl must be an https Google link.',
+      'Omitted fields stay unchanged; null or an empty string removes the line. reviewUrl must be a public https link.',
   })
   updateReceiptSettings(
     @CurrentUser() user: AuthenticatedUser,

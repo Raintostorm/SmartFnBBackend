@@ -371,7 +371,7 @@ export class ManagerReceiptSettingsDto {
   @ApiPropertyOptional({
     nullable: true,
     maxLength: 500,
-    description: 'https Google Maps review link, printed as the receipt QR code',
+    description: 'Public https review link (Google Maps, Facebook, own site…), printed as the receipt QR code',
     example: 'https://g.page/r/CXXXXXXXXXXXXXXX/review',
   })
   @IsOptional()
