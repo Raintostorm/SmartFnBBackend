@@ -192,10 +192,7 @@ export class ReceiptPdfService {
         this.qrCodes(doc, codes);
       }
       this.rule(doc);
-      doc.font('Noto').fontSize(7).text(t.billNotice, {
-        align: 'center',
-      });
-      doc.text(footer.note ?? t.thanks, { align: 'center' });
+      doc.font('Noto').fontSize(7).text(footer.note ?? t.thanks, { align: 'center' });
       // dòng cuối cùng của mọi bill, nhỏ hơn lời nhắn để không lấn phần của quán
       doc.moveDown(0.5).font('Noto').fontSize(6).text(POWERED_BY, { align: 'center' });
       doc.end();
