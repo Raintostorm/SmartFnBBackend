@@ -47,6 +47,7 @@ function world({ app = {}, checkouts = [] } = {}) {
     registrationIpAttempt,
     emailOutbox,
     trialTaxCodeUsage: { findUnique: async () => null },
+    servicePlan: { findUnique: async () => ({ id: 'trial', code: 'TRIAL', isActive: true }) },
   };
   // Transactions run one after another, like the advisory lock makes them.
   let chain = Promise.resolve();

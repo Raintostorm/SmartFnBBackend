@@ -101,8 +101,8 @@ it('activates a Basic trial once, provisions Owner after the choice, and emails 
   const prisma = {
     registrationApplication: { findUnique: async () => status === 'APPROVED' ? { ...app, status } : null },
     servicePlan: {
-      findUnique: async () => ({ id: 'basic', isActive: true, maxBranches: 2, maxAccounts: 10, maxTables: 20, brandingEnabled: false, multiBranchComparisonEnabled: false }),
-      upsert: async () => ({ id: 'trial', monthlyPrice: new Prisma.Decimal(0) }),
+      // Only TRIAL exists: activation must not read or copy another plan.
+      findUnique: async ({ where }) => (where.code === 'TRIAL' ? { id: 'trial', isActive: true, monthlyPrice: new Prisma.Decimal(0) } : null),
     },
     trialTaxCodeUsage: tx.trialTaxCodeUsage,
     $transaction: async (work) => { const result = await work(tx); committed = true; return result; },
@@ -115,7 +115,7 @@ it('activates a Basic trial once, provisions Owner after the choice, and emails 
   assert.equal(status, 'ACTIVATED');
   assert.equal(subscription.planId, 'trial');
   assert.equal(subscription.expiresAt.getTime() - subscription.startsAt.getTime(), 14 * 86_400_000);
-  // The trial period is frozen with the TRIAL limits (= BASIC) and started immediately.
+  // The trial period is frozen with the limits of the TRIAL plan itself and started immediately.
   assert.equal(periods.length, 1);
   assert.equal(periods[0].source, 'TRIAL');
   assert.equal(periods[0].branchLimit, 3);

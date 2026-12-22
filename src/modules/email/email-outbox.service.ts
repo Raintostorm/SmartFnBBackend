@@ -292,7 +292,7 @@ export class EmailOutboxService {
         reminder
           ? `Hồ sơ đăng ký của ${business} đã được duyệt nhưng doanh nghiệp chưa được kích hoạt. Liên kết kích hoạt sắp hết hạn; liên kết dưới đây thay cho liên kết trong email trước.`
           : `Chúc mừng! Hồ sơ đăng ký của ${business} đã được đội ngũ Smart F&B phê duyệt.`,
-        'Bước tiếp theo, mở trang kích hoạt và chọn một trong hai cách: thanh toán tháng đầu của gói đã được duyệt qua PayOS, hoặc dùng thử miễn phí 14 ngày gói Cơ bản (mỗi mã số thuế chỉ dùng thử một lần). Tài khoản Brand Manager sẽ được cấp ngay sau khi kích hoạt.',
+        'Bước tiếp theo, mở trang kích hoạt và chọn một trong hai cách: thanh toán tháng đầu của gói đã được duyệt qua PayOS, hoặc dùng thử miễn phí 14 ngày nếu còn áp dụng (mỗi mã số thuế chỉ dùng thử một lần). Tài khoản Brand Manager sẽ được cấp ngay sau khi kích hoạt.',
       ],
       details,
       cta: { label: 'Kích hoạt doanh nghiệp', url: activationUrl },

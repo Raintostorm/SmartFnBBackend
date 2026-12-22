@@ -71,3 +71,34 @@ describe('Platform Admin plan form rules', () => {
     assert.equal(f.created().maxAccountPacks, 2);
   });
 });
+
+describe('Trial plan is a plan of its own', () => {
+  const trial = { id: 'trial', code: 'TRIAL', name: 'Dùng thử 14 ngày', monthlyPrice: 0, maxBranches: 3, maxAccounts: 30, extraBranchEnabled: false, extraAccountPackEnabled: false, isActive: true };
+  const service = (existing) => {
+    const saved = [];
+    const prisma = { servicePlan: { count: async () => 1, findUniqueOrThrow: async () => existing, update: async ({ data }) => (saved.push(data), { ...existing, ...data }) } };
+    return { s: new PlatformAdminService(prisma, {}, {}, {}, {}, {}), saved };
+  };
+
+  it('admins edit its name, limits, features and sale switch', async () => {
+    const f = service(trial);
+    const dto = { code: 'TRIAL', name: 'Trải nghiệm', monthlyPrice: 0, maxBranches: 1, maxAccounts: 5, brandingEnabled: false, multiBranchComparisonEnabled: false, extraBranchEnabled: false, extraAccountPackEnabled: false, isActive: false };
+    await f.s.updateServicePlan('trial', dto);
+    assert.deepEqual(f.saved, [dto]);
+  });
+
+  it('keeps its code, stays free and sells no add-ons', async () => {
+    const f = service(trial);
+    await assert.rejects(f.s.updateServicePlan('trial', { code: 'FREE' }), /Không đổi được mã/);
+    await assert.rejects(f.s.updateServicePlan('trial', { monthlyPrice: 1000 }), /luôn miễn phí/);
+    await assert.rejects(f.s.updateServicePlan('trial', { extraBranchEnabled: true, extraBranchPrice: 1000 }), /không bán thêm/);
+    await assert.rejects(f.s.updateServicePlan('trial', { extraAccountPackEnabled: true, extraAccountPackPrice: 1000 }), /không bán thêm/);
+    assert.equal(f.saved.length, 0);
+  });
+
+  it('no other plan can take the TRIAL code', async () => {
+    const f = service({ ...base, extraAccountPackEnabled: true });
+    await assert.rejects(f.s.updateServicePlan('basic', { code: 'TRIAL' }), /TRIAL/);
+    assert.equal(f.saved.length, 0);
+  });
+});

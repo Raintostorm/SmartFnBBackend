@@ -388,16 +388,18 @@ export class PlatformAdminService {
     const application = await this.findActivation(token);
     // PS-01 / 30.3: Platform Staff sees when the current link was last opened. Best effort only.
     await this.prisma.registrationApplication.updateMany({ where: { id: application.id, activationTokenHash: this.hashToken(token) }, data: { activationLastOpenedAt: new Date() } }).catch(() => undefined);
-    const trialAvailable = await this.isTrialAvailable(application);
+    const taxCodeUnused = await this.isTrialAvailable(application);
+    const trialAvailable = taxCodeUnused && (await this.findTrialPlan()) !== null;
     return {
       businessName: application.businessName,
       representativeEmail: application.representativeEmail,
       approvedPlan: application.approvedPlan,
       expiresAt: application.activationExpiresAt,
-      // Both ways to activate are always offered; the trial button is hidden when the tax code already had one (BR-68).
+      // Both ways to activate are always offered; the trial button is hidden when the tax code already had one (BR-68)
+      // or when the platform has switched the trial plan off.
       options: { paid: true, trial: trialAvailable },
       trialAvailable,
-      trialUnavailableReason: trialAvailable ? null : 'TAX_CODE_ALREADY_TRIED',
+      trialUnavailableReason: trialAvailable ? null : taxCodeUnused ? 'TRIAL_NOT_OFFERED' : 'TAX_CODE_ALREADY_TRIED',
       trialDays: 14,
     };
   }
@@ -853,7 +855,7 @@ export class PlatformAdminService {
       startsAt: now, endsAt: expiresAt, invoiceId: null, source: trial ? 'TRIAL' : 'ACTIVATION', keepBranchIds: null, keepAccountIds: null,
     });
     await tx.subscriptionPeriod.updateMany({ where: { subscriptionId: subscription.id, startsAt: now }, data: { appliedAt: now } });
-    await tx.businessSubscriptionEvent.create({ data: { subscriptionId: subscription.id, type: SubscriptionEventType.CREATED, toPlanId: plan.id, changedById: application.reviewedById, note: trial ? 'Basic trial chosen during activation' : 'First month paid through platform PayOS' } });
+    await tx.businessSubscriptionEvent.create({ data: { subscriptionId: subscription.id, type: SubscriptionEventType.CREATED, toPlanId: plan.id, changedById: application.reviewedById, note: trial ? 'Free trial chosen during activation' : 'First month paid through platform PayOS' } });
     if (trial) {
       // BR-68 ledger: one trial per tax code, enforced by the unique key even under concurrency.
       const key = application.taxCodeKey ?? taxCodeKeyFromStored(application.taxCode);
@@ -870,7 +872,7 @@ export class PlatformAdminService {
       applicationId: application.id,
       chainId: chain.id,
       action: trial ? 'ACTIVATE_TRIAL' : 'ACTIVATE_PAID',
-      note: trial ? 'Kích hoạt dùng thử 14 ngày gói Cơ bản' : 'Kích hoạt sau khi thanh toán tháng đầu',
+      note: trial ? 'Kích hoạt dùng thử 14 ngày' : 'Kích hoạt sau khi thanh toán tháng đầu',
       details: { planId: plan.id, expiresAt: expiresAt.toISOString() },
     });
     return email.id;
@@ -1008,7 +1010,7 @@ export class PlatformAdminService {
 
   async createServicePlan(dto: CreateServicePlanDto) {
     if (dto.code === 'TRIAL') {
-      throw new BadRequestException('TRIAL is reserved for automatic registration approval');
+      throw new BadRequestException('Mã TRIAL dành riêng cho gói dùng thử có sẵn. Hãy sửa gói đó hoặc dùng mã khác.');
     }
     this.assertAddonPricing(dto);
     try {
@@ -1029,12 +1031,21 @@ export class PlatformAdminService {
       throw new BadRequestException('Bật bán gói tài khoản thì giá gói phải lớn hơn 0');
   }
 
+  /** TRIAL is edited like any plan, but its code is how trials are recognised, and a trial is free with nothing to buy on top. */
+  private assertTrialPlanRules(currentCode: string, dto: UpdateServicePlanDto) {
+    if (currentCode !== 'TRIAL') {
+      if (dto.code === 'TRIAL') throw new BadRequestException('Mã TRIAL dành riêng cho gói dùng thử.');
+      return;
+    }
+    if (dto.code !== undefined && dto.code !== 'TRIAL') throw new BadRequestException('Không đổi được mã của gói dùng thử.');
+    if (dto.monthlyPrice !== undefined && dto.monthlyPrice !== 0) throw new BadRequestException('Gói dùng thử luôn miễn phí, giá phải là 0.');
+    if (dto.extraBranchEnabled || dto.extraAccountPackEnabled) throw new BadRequestException('Gói dùng thử không bán thêm chi nhánh hay tài khoản.');
+  }
+
   async updateServicePlan(id: string, dto: UpdateServicePlanDto) {
     await this.ensurePlanExists(id);
     const existing = await this.prisma.servicePlan.findUniqueOrThrow({ where: { id } });
-    if (existing.code === 'TRIAL' || dto.code === 'TRIAL') {
-      throw new BadRequestException('TRIAL is managed automatically from the BASIC plan');
-    }
+    this.assertTrialPlanRules(existing.code, dto);
     this.assertAddonPricing({ ...existing, ...dto });
     try {
       return await this.prisma.servicePlan.update({
@@ -1371,34 +1382,16 @@ export class PlatformAdminService {
     return plan;
   }
 
+  /** The free trial is a plan of its own: admins edit its limits and features, nothing is copied from another plan. */
+  private async findTrialPlan() {
+    const trial = await this.prisma.servicePlan.findUnique({ where: { code: 'TRIAL' } });
+    return trial?.isActive ? trial : null;
+  }
+
   private async getTrialPlan() {
-    const basic = await this.prisma.servicePlan.findUnique({ where: { code: 'BASIC' } });
-    if (!basic?.isActive) {
-      throw new ConflictException('Active BASIC plan is required before approving a trial');
-    }
-    return this.prisma.servicePlan.upsert({
-      where: { code: 'TRIAL' },
-      create: {
-        code: 'TRIAL',
-        name: 'Dùng thử 14 ngày',
-        description: 'Gói dùng thử với hạn mức tương đương BASIC',
-        monthlyPrice: 0,
-        maxBranches: basic.maxBranches,
-        maxAccounts: basic.maxAccounts,
-        maxTables: basic.maxTables,
-        brandingEnabled: basic.brandingEnabled,
-        multiBranchComparisonEnabled: basic.multiBranchComparisonEnabled,
-      },
-      update: {
-        monthlyPrice: 0,
-        maxBranches: basic.maxBranches,
-        maxAccounts: basic.maxAccounts,
-        maxTables: basic.maxTables,
-        brandingEnabled: basic.brandingEnabled,
-        multiBranchComparisonEnabled: basic.multiBranchComparisonEnabled,
-        isActive: true,
-      },
-    });
+    const trial = await this.findTrialPlan();
+    if (!trial) throw new ConflictException(apiError('TRIAL_NOT_OFFERED', 'Nền tảng đang tạm ngừng dùng thử. Vui lòng chọn thanh toán tháng đầu.'));
+    return trial;
   }
 
   private async ensurePlanExists(id: string): Promise<void> {

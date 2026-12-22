@@ -34,6 +34,7 @@ function setup(app = pending(), { reviewer = 'first-staff@example.com', accounts
   const audits = table();
   const outbox = table();
   const ledger = table();
+  const trialPlan = { id: 'trial', code: 'TRIAL', isActive: true, monthlyPrice: new Prisma.Decimal(0) };
   const tx = {
     $executeRaw: async () => 1,
     registrationApplication: applications,
@@ -46,13 +47,13 @@ function setup(app = pending(), { reviewer = 'first-staff@example.com', accounts
   };
   const prisma = {
     ...tx,
-    servicePlan: { findFirst: async ({ where }) => (where.id === standard.id ? standard : null) },
+    servicePlan: { findFirst: async ({ where }) => (where.id === standard.id ? standard : null), findUnique: async ({ where }) => (where.code === 'TRIAL' ? trialPlan : null) },
     $transaction: async (work) => work(tx),
   };
   const emails = fakeEmails();
   const service = new PlatformAdminService(prisma, {}, emails, fakeConfig({ PLATFORM_PAYOS_CLIENT_ID: 'c', PLATFORM_PAYOS_API_KEY: 'k', PLATFORM_PAYOS_CHECKSUM_KEY: 's' }), {}, {});
   service.getRegistrationApplication = async (id) => ({ id });
-  return { service, applications, checkouts, audits, outbox, ledger, emails };
+  return { service, applications, checkouts, audits, outbox, ledger, emails, trialPlan };
 }
 
 describe('approving (BR-96)', () => {
@@ -264,6 +265,17 @@ describe('activation link errors and BR-68', () => {
     assert.deepEqual(blocked.options, { paid: true, trial: false });
     assert.equal(blocked.trialUnavailableReason, 'TAX_CODE_ALREADY_TRIED');
     assert.equal(used.applications.rows[0].activationLastOpenedAt instanceof Date, true);
+  });
+
+  it('switching the trial plan off hides the trial and refuses it, without spending the tax code', async () => {
+    const { service, trialPlan, ledger, applications } = setup(pending(base));
+    trialPlan.isActive = false;
+    const view = await service.getActivation(token);
+    assert.deepEqual(view.options, { paid: true, trial: false });
+    assert.equal(view.trialUnavailableReason, 'TRIAL_NOT_OFFERED');
+    await assert.rejects(() => service.activateTrial(token), (e) => e.getStatus() === 409 && code(e) === 'TRIAL_NOT_OFFERED');
+    assert.equal(ledger.rows.length, 0);
+    assert.equal(applications.rows[0].status, 'APPROVED');
   });
 
   it('BR-68 uses the base of a 13-digit tax code, so the branch suffix does not dodge it', async () => {
