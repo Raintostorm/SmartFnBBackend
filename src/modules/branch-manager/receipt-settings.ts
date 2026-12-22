@@ -24,14 +24,8 @@ type StoredReceiptSetting = {
 
 export const RECEIPT_LIMITS = { wifiName: 32, wifiPassword: 63, reviewUrl: 500, footerNote: 120 } as const;
 
-/** Tên miền của link Google Maps / Google Business; link đánh giá nằm ở một trong các host này. */
-const GOOGLE_SHORT_HOSTS = new Set(['maps.app.goo.gl', 'goo.gl', 'g.page', 'g.co']);
-
-function isGoogleHost(host: string) {
-  if (GOOGLE_SHORT_HOSTS.has(host)) return true;
-  // google.com, www.google.com.vn, maps.google.com, search.google.com…
-  return /^([a-z0-9-]+\.)*google\.[a-z]{2,3}(\.[a-z]{2})?$/.test(host);
-}
+/** Tên miền công khai (facebook.com, g.page, quan.vn…); không nhận localhost, địa chỉ IP. */
+const PUBLIC_HOST = /^([a-z0-9_-]+\.)+[a-z][a-z0-9-]+$/;
 
 function text(value: string | null | undefined) {
   if (value === undefined) return undefined;
@@ -39,7 +33,10 @@ function text(value: string | null | undefined) {
   return trimmed ? trimmed : null;
 }
 
-/** Chuẩn hoá link đánh giá; chỉ nhận https thuộc Google để QR in ra không dẫn khách tới trang lạ. */
+/**
+ * Chuẩn hoá link đánh giá: mọi trang https công khai (Google Maps, Facebook, TikTok, web riêng của quán…).
+ * Không nhận link kèm tài khoản (`https://google.com@trang-la.com`) vì nhìn như dẫn tới trang khác.
+ */
 export function normalizeReviewUrl(value: string) {
   let url: URL;
   try {
@@ -48,8 +45,8 @@ export function normalizeReviewUrl(value: string) {
     throw new BadRequestException('reviewUrl must be a valid URL');
   }
   if (url.protocol !== 'https:') throw new BadRequestException('reviewUrl must use https');
-  if (!isGoogleHost(url.hostname.toLowerCase())) {
-    throw new BadRequestException('reviewUrl must be a Google Maps link');
+  if (url.username || url.password || !PUBLIC_HOST.test(url.hostname.toLowerCase())) {
+    throw new BadRequestException('reviewUrl must point to a public website');
   }
   // `href` đã mã hoá về ASCII, đúng dữ liệu mà lệnh QR của máy in nhiệt nhận được.
   if (url.href.length > RECEIPT_LIMITS.reviewUrl) {

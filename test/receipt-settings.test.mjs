@@ -16,23 +16,31 @@ describe('BM-08 receipt settings', () => {
     );
   });
 
-  it('accepts https Google Maps review links', () => {
+  it('accepts public https review links from Google and other sites', () => {
     for (const url of [
       'https://g.page/r/CabcDEF123/review',
       'https://maps.app.goo.gl/AbCdEf123',
       'https://www.google.com/maps/place/Quan+Ca+Phe',
       'https://search.google.com/local/writereview?placeid=ChIJ123',
       'https://www.google.com.vn/maps/place/Quan',
+      'https://www.facebook.com/profile.php?id=61597789108426',
+      'https://www.tiktok.com/@quan.cafe',
+      'https://zalo.me/0900000000',
+      'https://quancaphe.vn/danh-gia',
     ]) {
       assert.equal(validateReceiptSettings({ reviewUrl: url }).reviewUrl, new URL(url).href);
     }
   });
 
-  it('rejects non-https, non-Google and malformed review links', () => {
+  it('rejects non-https, non-public, disguised and malformed review links', () => {
     for (const url of [
       'http://g.page/r/abc/review',
-      'https://evil.example/maps',
-      'https://google.com.evil.example/maps',
+      'http://www.facebook.com/quan',
+      'javascript:alert(1)',
+      'https://localhost/review',
+      'https://192.168.1.10/review',
+      'https://[::1]/review',
+      'https://google.com@evil.example/maps',
       'not a url',
     ]) {
       assert.throws(() => validateReceiptSettings({ reviewUrl: url }), /reviewUrl/);
