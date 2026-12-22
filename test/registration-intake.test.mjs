@@ -1,11 +1,15 @@
+import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { describe, it } from 'node:test';
 import { createCanvas } from '@napi-rs/canvas';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { Prisma } from '../dist/generated/prisma/client.js';
 import { RegistrationDocumentsService } from '../dist/modules/platform-admin/registration/registration-documents.service.js';
 import { RegistrationIntakeService, SUBMIT_RESPONSE } from '../dist/modules/platform-admin/registration/registration-intake.service.js';
 import { RegistrationIpLimitService } from '../dist/modules/platform-admin/registration/registration-ip-limit.service.js';
+import { SubmitRegistrationDto } from '../dist/modules/platform-admin/registration/registration.dto.js';
 import { CONSENT_VERSION } from '../dist/modules/platform-admin/registration/registration-rules.js';
 import { fakeConfig, fakeEmails, table } from './helpers/registration-fakes.mjs';
 
@@ -127,6 +131,17 @@ describe('submitting an application', () => {
     await service.submit(form({ businessType: 'HOUSEHOLD', taxCode: '012345678901' }), await evidence());
     assert.equal(applications.rows[0].businessType, 'HOUSEHOLD');
     assert.equal(applications.rows[0].taxCodeKey, '012345678901');
+  });
+
+  it('accepts an application without the planned branch count', async () => {
+    const { service, applications } = setup();
+    const { expectedBranchCount, ...rest } = form();
+    const dto = plainToInstance(SubmitRegistrationDto, { ...rest, consent: 'true' });
+    assert.deepEqual((await validate(dto)).filter((e) => e.property === 'expectedBranchCount'), []);
+    const bad = plainToInstance(SubmitRegistrationDto, { ...rest, consent: 'true', expectedBranchCount: '101' });
+    assert.equal((await validate(bad)).some((e) => e.property === 'expectedBranchCount'), true);
+    await service.submit(rest, await evidence());
+    assert.equal(applications.rows[0].expectedBranchCount ?? null, null);
   });
 
   it('only accepts a plan on sale (the trial included) and the current consent version', async () => {

@@ -18,7 +18,7 @@ Tiền tố chung: `/api/v1`. Lỗi có dạng `{ statusCode, code, message, ...
 | POST | `/registration-applications/activation/resend` | JSON `{ token }` | 200 `{ maskedEmail, expiresAt }` — gửi link mới tới email trong hồ sơ (xem "Link kích hoạt hết hạn") |
 
 ### Submit (multipart/form-data)
-Trường văn bản: `headquartersAddress` (tuỳ chọn, ≤ 500), `businessType` (`ENTERPRISE`|`HOUSEHOLD`), `businessName`, `taxCode`, `representativeName`, `representativeEmail`, `representativePhone`, `requestedPlanId` (gói trả phí), `expectedBranchCount` (1–100), `consent` (`true`), `consentVersion` (lấy từ `requirements`). Không còn captcha: không gửi `turnstileToken` (trường lạ bị từ chối 400).
+Trường văn bản: `headquartersAddress` (tuỳ chọn, ≤ 500), `businessType` (`ENTERPRISE`|`HOUSEHOLD`), `businessName`, `taxCode`, `representativeName`, `representativeEmail`, `representativePhone`, `requestedPlanId` (gói đang bán, kể cả gói dùng thử), `expectedBranchCount` (tuỳ chọn, 1–100; form web không còn hỏi), `consent` (`true`), `consentVersion` (lấy từ `requirements`). Không còn captcha: không gửi `turnstileToken` (trường lạ bị từ chối 400).
 Không còn bước xác minh email bằng OTP và không còn `emailTicket`. Giới hạn: tối đa 5 lần nộp mỗi giờ mỗi IP và 3 lần nộp mỗi giờ mỗi email (chỉ tính khi dữ liệu và file hợp lệ); vượt thì `429 TOO_MANY_REQUESTS`.
 Trường file (mỗi loại đúng một file): `BUSINESS_CERT`, `ID_FRONT`, `ID_BACK`. JPG/PNG/PDF, ≤ 5MB.
 Đã bỏ `trialRequested`.

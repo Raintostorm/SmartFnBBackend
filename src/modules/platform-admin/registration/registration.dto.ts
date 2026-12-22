@@ -56,12 +56,13 @@ export class SubmitRegistrationDto {
   @IsUUID()
   requestedPlanId!: string;
 
-  @ApiProperty({ minimum: 1, maximum: 100 })
+  @ApiPropertyOptional({ minimum: 1, maximum: 100, description: 'The web form no longer asks for this' })
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
   @Max(100)
-  expectedBranchCount!: number;
+  expectedBranchCount?: number;
 
   @ApiProperty({ description: 'Must be true: consent to processing of sensitive personal data' })
   @Transform(toBoolean)
