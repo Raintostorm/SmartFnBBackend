@@ -2,7 +2,7 @@
 
 ## Luồng nghiệp vụ
 
-- Admin duyệt hồ sơ: gửi link kích hoạt. Người nộp chọn dùng thử thì doanh nghiệp nhận gói `TRIAL` giá 0 đồng, thời hạn đúng 14 × 24 giờ từ lúc kích hoạt. `TRIAL` là gói riêng: Admin sửa tên, hạn mức, tính năng và bật/tắt ở Gói dịch vụ; mã và giá 0 đồng cố định, không bán mua thêm. Đổi gói chỉ áp cho lượt dùng thử mới. Tắt gói thì trang kích hoạt không cho chọn dùng thử. Các doanh nghiệp cũ không bị chuyển gói.
+- Admin duyệt hồ sơ: gửi link kích hoạt. Người nộp có thể chọn gói dùng thử ngay trên form đăng ký, hoặc chọn gói trả phí rồi dùng thử trước ở trang kích hoạt. Hồ sơ chọn dùng thử mà mã số thuế đã từng dùng thử (hoặc gói đang tắt) thì nhân viên phải duyệt bằng một gói trả phí. Khi kích hoạt dùng thử, doanh nghiệp nhận gói `TRIAL` giá 0 đồng, thời hạn đúng 14 × 24 giờ từ lúc kích hoạt. `TRIAL` là gói riêng: Admin sửa tên, hạn mức, tính năng và bật/tắt ở Gói dịch vụ; mã và giá 0 đồng cố định, không bán mua thêm. Đổi gói chỉ áp cho lượt dùng thử mới. Tắt gói thì trang kích hoạt không cho chọn dùng thử. Các doanh nghiệp cũ không bị chuyển gói.
 - Owner có thể chọn gói trả phí và mở PayOS khi TRIAL còn hạn hoặc đã hết hạn. Khi hết hạn, dữ liệu được giữ và quyền ghi bị chặn; quyền xem gói/thanh toán vẫn mở.
 - Chỉ webhook PayOS của **tài khoản merchant SmartFnB** có chữ ký hợp lệ và đúng số tiền mới chuyển TRIAL sang gói trả phí. Thời hạn một tháng bắt đầu ở thời điểm xử lý webhook. Ngày TRIAL còn dư không cộng dồn. Webhook lặp không cộng thêm tháng.
 - Email nhắc hạn được xếp ở các ngưỡng 7, 3 và 1 ngày; banner trong web hiện trong 7 ngày cuối. `EmailOutbox` dùng khóa chống gửi trùng giữa nhiều Render instance.

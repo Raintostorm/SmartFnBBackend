@@ -82,6 +82,13 @@ describe('registration emails', () => {
     assert.match(html, /quá 30 ngày/);
   });
 
+  it('the approval mail of a trial asks for no payment', async () => {
+    const { html } = await render('REGISTRATION_ACTIVATION', { businessName: 'Quán', planName: 'Dùng thử 14 ngày', monthlyPrice: 0, setupTokenEncrypted: sealed('act-token'), setupPath: '/activate', expiresAt: new Date().toISOString() });
+    assert.match(html, /Miễn phí 14 ngày/);
+    assert.match(html, /không cần thanh toán/);
+    assert.doesNotMatch(html, /tháng đầu|Giá mỗi tháng/);
+  });
+
   it('the approval mail shows the monthly price and names both activation options', async () => {
     const { html } = await render('REGISTRATION_ACTIVATION', { businessName: 'Quán', planName: 'Tiêu chuẩn', monthlyPrice: 500000, setupTokenEncrypted: sealed('act-token'), setupPath: '/activate', expiresAt: new Date().toISOString() });
     assert.match(html, /500\.000/);

@@ -78,8 +78,9 @@ export class RegistrationIntakeService {
       throw new BadRequestException(apiError('TAX_CODE_INVALID', dto.businessType === 'HOUSEHOLD' ? 'Mã số thuế gồm 10, 12 hoặc 13 chữ số.' : 'Mã số thuế gồm 10 hoặc 13 chữ số.'));
     }
     const plan = await this.prisma.servicePlan.findFirst({ where: { id: dto.requestedPlanId, isActive: true } });
-    if (!plan || plan.code === 'TRIAL' || plan.monthlyPrice.lte(0)) {
-      throw new BadRequestException(apiError('PLAN_INVALID', 'Vui lòng chọn một gói trả phí đang mở bán.'));
+    // The trial can be requested too; whether the tax code may still use it is checked at approval, not told to the public here.
+    if (!plan || (plan.code !== 'TRIAL' && plan.monthlyPrice.lte(0))) {
+      throw new BadRequestException(apiError('PLAN_INVALID', 'Vui lòng chọn một gói đang mở bán.'));
     }
     const email = normalizeEmail(dto.representativeEmail);
     // Files are checked before anything is stored, whether or not this email already has an application (same behaviour either way).

@@ -34,7 +34,7 @@ function setup(app = pending(), { reviewer = 'first-staff@example.com', accounts
   const audits = table();
   const outbox = table();
   const ledger = table();
-  const trialPlan = { id: 'trial', code: 'TRIAL', isActive: true, monthlyPrice: new Prisma.Decimal(0) };
+  const trialPlan = { id: 'trial', code: 'TRIAL', name: 'Dùng thử 14 ngày', isActive: true, monthlyPrice: new Prisma.Decimal(0) };
   const tx = {
     $executeRaw: async () => 1,
     registrationApplication: applications,
@@ -47,7 +47,7 @@ function setup(app = pending(), { reviewer = 'first-staff@example.com', accounts
   };
   const prisma = {
     ...tx,
-    servicePlan: { findFirst: async ({ where }) => (where.id === standard.id ? standard : null), findUnique: async ({ where }) => (where.code === 'TRIAL' ? trialPlan : null) },
+    servicePlan: { findFirst: async ({ where }) => [standard, trialPlan].find((plan) => plan.id === where.id) ?? null, findUnique: async ({ where }) => [standard, trialPlan].find((plan) => plan.id === where.id || plan.code === where.code) ?? null },
     $transaction: async (work) => work(tx),
   };
   const emails = fakeEmails();
@@ -55,6 +55,36 @@ function setup(app = pending(), { reviewer = 'first-staff@example.com', accounts
   service.getRegistrationApplication = async (id) => ({ id });
   return { service, applications, checkouts, audits, outbox, ledger, emails, trialPlan };
 }
+
+describe('approving an application that asks for the trial', () => {
+  const asksTrial = () => pending({ requestedPlanId: 'trial' });
+
+  it('approves the trial and mails price 0', async () => {
+    const { service, applications, outbox } = setup(asksTrial());
+    await service.approveRegistrationApplication('app-1', { planId: 'trial', checklist }, 'staff-1');
+    assert.equal(applications.rows[0].status, 'APPROVED');
+    assert.equal(applications.rows[0].approvedPlanId, 'trial');
+    assert.equal(outbox.rows[0].payload.monthlyPrice, 0);
+  });
+
+  it('refuses the trial when the tax code had one or the trial is off; staff can approve a paid plan instead', async () => {
+    const used = setup(asksTrial());
+    used.ledger.rows.push({ taxCodeKey: '0312345678' });
+    await assert.rejects(() => used.service.approveRegistrationApplication('app-1', { checklist }, 'staff-1'), (e) => e.getStatus() === 409 && code(e) === 'TRIAL_ALREADY_USED');
+    assert.equal(used.applications.rows[0].status, 'PENDING');
+    await used.service.approveRegistrationApplication('app-1', { planId: 'standard', checklist }, 'staff-1');
+    assert.equal(used.applications.rows[0].approvedPlanId, 'standard');
+
+    const off = setup(asksTrial());
+    off.trialPlan.isActive = false;
+    await assert.rejects(() => off.service.approveRegistrationApplication('app-1', { checklist }, 'staff-1'), (e) => code(e) === 'TRIAL_NOT_OFFERED');
+  });
+
+  it('a request for a paid plan cannot be turned into a trial', async () => {
+    const { service } = setup();
+    await assert.rejects(() => service.approveRegistrationApplication('app-1', { planId: 'trial', checklist }, 'staff-1'), /plan selected by the applicant/);
+  });
+});
 
 describe('approving (BR-96)', () => {
   it('needs all five checklist items to be true', async () => {
@@ -276,6 +306,11 @@ describe('activation link errors and BR-68', () => {
     await assert.rejects(() => service.activateTrial(token), (e) => e.getStatus() === 409 && code(e) === 'TRIAL_NOT_OFFERED');
     assert.equal(ledger.rows.length, 0);
     assert.equal(applications.rows[0].status, 'APPROVED');
+  });
+
+  it('an approved trial offers no first-month payment', async () => {
+    const { service } = setup(pending({ ...base, approvedPlanId: 'trial', approvedPlan: { id: 'trial', code: 'TRIAL', name: 'Dùng thử 14 ngày', isActive: true, monthlyPrice: new Prisma.Decimal(0) } }));
+    assert.deepEqual((await service.getActivation(token)).options, { paid: false, trial: true });
   });
 
   it('BR-68 uses the base of a 13-digit tax code, so the branch suffix does not dodge it', async () => {

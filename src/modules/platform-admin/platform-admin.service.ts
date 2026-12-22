@@ -335,13 +335,23 @@ export class PlatformAdminService {
       throw new BadRequestException(apiError('CHECKLIST_INCOMPLETE', 'Cần xác nhận đủ checklist trước khi duyệt hồ sơ.', { missing }));
     }
 
-    if (application.requestedPlanId && dto.planId && dto.planId !== application.requestedPlanId) {
+    const overridesRequest = Boolean(application.requestedPlanId && dto.planId && dto.planId !== application.requestedPlanId);
+    // The applicant's choice stands, except a trial that can no longer be given: staff agree on a paid plan with them.
+    if (overridesRequest && !(await this.isTrialPlanId(application.requestedPlanId!))) {
       throw new BadRequestException('Approve the plan selected by the applicant');
     }
-    const planId = application.requestedPlanId ?? dto.planId;
+    const planId = dto.planId ?? application.requestedPlanId;
     if (!planId) throw new BadRequestException('Select a service plan before approval');
-    const plan = await this.getActivePlan(planId);
-    if (plan.code === 'TRIAL' || plan.monthlyPrice.lte(0)) throw new BadRequestException('Approve a paid plan: the free trial is chosen by the applicant on the activation page');
+    const plan = await this.prisma.servicePlan.findFirst({ where: { id: planId } });
+    if (!plan) throw new NotFoundException('Active service plan not found');
+    if (plan.code === 'TRIAL') {
+      if (planId !== application.requestedPlanId) throw new BadRequestException('Chỉ duyệt gói dùng thử khi người nộp đã chọn gói này. Với gói trả phí, họ vẫn chọn dùng thử được ở trang kích hoạt.');
+      if (!plan.isActive) throw new ConflictException(apiError('TRIAL_NOT_OFFERED', 'Gói dùng thử đang ngừng bán. Hãy liên hệ người nộp và chọn một gói trả phí để duyệt.'));
+      if (!(await this.isTrialAvailable(application))) throw new ConflictException(apiError('TRIAL_ALREADY_USED', 'Mã số thuế này đã từng dùng thử. Hãy liên hệ người nộp và chọn một gói trả phí để duyệt.'));
+    } else {
+      if (!plan.isActive) throw new NotFoundException('Active service plan not found');
+      if (plan.monthlyPrice.lte(0)) throw new BadRequestException('Approve a paid plan or the free trial');
+    }
     // Last line of defence: the account may have been created after the application was submitted (BR-139).
     if ((await this.prisma.user.count({ where: { email: application.representativeEmail } })) > 0) {
       throw new ConflictException(apiError('EMAIL_IN_USE', 'Email người đại diện đã thuộc về một tài khoản Smart F&B (có thể được tạo sau khi hồ sơ được nộp). Không thể duyệt hồ sơ này: hãy Từ chối và ghi rõ lý do để người nộp đăng ký lại bằng email khác.'));
@@ -395,9 +405,9 @@ export class PlatformAdminService {
       representativeEmail: application.representativeEmail,
       approvedPlan: application.approvedPlan,
       expiresAt: application.activationExpiresAt,
-      // Both ways to activate are always offered; the trial button is hidden when the tax code already had one (BR-68)
+      // A paid approval offers both ways; an approved TRIAL has nothing to pay. The trial button is hidden when the tax code already had one (BR-68)
       // or when the platform has switched the trial plan off.
-      options: { paid: true, trial: trialAvailable },
+      options: { paid: application.approvedPlan?.code !== 'TRIAL', trial: trialAvailable },
       trialAvailable,
       trialUnavailableReason: trialAvailable ? null : taxCodeUnused ? 'TRIAL_NOT_OFFERED' : 'TAX_CODE_ALREADY_TRIED',
       trialDays: 14,
@@ -723,7 +733,7 @@ export class PlatformAdminService {
       await tx.registrationApplication.update({ where: { id }, data: { activationTokenHash: this.hashToken(token), activationExpiresAt: expiresAt, activationIssuedAt: now, activationSentAt: null, activationLastOpenedAt: null } });
       await tx.registrationCheckout.updateMany({ where: { applicationId: id, status: 'PENDING' }, data: { status: 'FAILED' } });
       await this.audit(tx, { actorType: options.actor.type, actorUserId: options.actor.userId ?? null, applicationId: id, action: 'RESEND_ACTIVATION', note: options.note, details: { activationExpiresAt: expiresAt.toISOString() } });
-      const email = await tx.emailOutbox.create({ data: { recipient: application.representativeEmail, subject: options.subject, template: 'REGISTRATION_ACTIVATION', payload: { businessName: application.businessName, employeeName: application.representativeName, setupTokenEncrypted: this.emails.sealSetupToken(token), setupPath: '/activate', expiresAt: expiresAt.toISOString(), planName: application.approvedPlan?.name } } });
+      const email = await tx.emailOutbox.create({ data: { recipient: application.representativeEmail, subject: options.subject, template: 'REGISTRATION_ACTIVATION', payload: { businessName: application.businessName, employeeName: application.representativeName, setupTokenEncrypted: this.emails.sealSetupToken(token), setupPath: '/activate', expiresAt: expiresAt.toISOString(), planName: application.approvedPlan?.name, monthlyPrice: application.approvedPlan ? Number(application.approvedPlan.monthlyPrice) : undefined } } });
       return { emailId: email.id, expiresAt, recipient: application.representativeEmail };
     });
     await this.emails.deliver(issued.emailId);
@@ -1000,9 +1010,11 @@ export class PlatformAdminService {
     });
   }
 
-  listPublicServicePlans() {
+  /** Plans on sale. The registration form also asks for the free trial; price lists and upgrades do not. */
+  listPublicServicePlans(includeTrial = false) {
+    const paid = { isActive: true, code: { not: 'TRIAL' }, monthlyPrice: { gt: 0 } };
     return this.prisma.servicePlan.findMany({
-      where: { isActive: true, code: { not: 'TRIAL' }, monthlyPrice: { gt: 0 } },
+      where: includeTrial ? { OR: [paid, { isActive: true, code: 'TRIAL' }] } : paid,
       select: publicServicePlanSelect,
       orderBy: [{ monthlyPrice: 'asc' }, { name: 'asc' }],
     });
@@ -1380,6 +1392,10 @@ export class PlatformAdminService {
       throw new NotFoundException('Active service plan not found');
     }
     return plan;
+  }
+
+  private async isTrialPlanId(id: string) {
+    return (await this.prisma.servicePlan.findUnique({ where: { id }, select: { code: true } }))?.code === 'TRIAL';
   }
 
   /** The free trial is a plan of its own: admins edit its limits and features, nothing is copied from another plan. */

@@ -280,7 +280,10 @@ export class EmailOutboxService {
     const expiry = formatVnDateTime(payload.expiresAt);
     const details: EmailDetail[] = [{ label: 'Doanh nghiệp', value: business }];
     if (payload.planName) details.push({ label: 'Gói được duyệt', value: payload.planName });
-    if (typeof payload.monthlyPrice === 'number') details.push({ label: 'Giá mỗi tháng', value: formatVnd(payload.monthlyPrice) });
+    // Only an approved trial has price 0: nothing to pay, so the email must not ask for a first month.
+    const trial = payload.monthlyPrice === 0;
+    if (trial) details.push({ label: 'Chi phí', value: 'Miễn phí 14 ngày' });
+    else if (typeof payload.monthlyPrice === 'number') details.push({ label: 'Giá mỗi tháng', value: formatVnd(payload.monthlyPrice) });
     if (expiry) details.push({ label: 'Liên kết hết hạn', value: expiry });
     return renderEmailLayout({
       hasLogo,
@@ -292,7 +295,9 @@ export class EmailOutboxService {
         reminder
           ? `Hồ sơ đăng ký của ${business} đã được duyệt nhưng doanh nghiệp chưa được kích hoạt. Liên kết kích hoạt sắp hết hạn; liên kết dưới đây thay cho liên kết trong email trước.`
           : `Chúc mừng! Hồ sơ đăng ký của ${business} đã được đội ngũ Smart F&B phê duyệt.`,
-        'Bước tiếp theo, mở trang kích hoạt và chọn một trong hai cách: thanh toán tháng đầu của gói đã được duyệt qua PayOS, hoặc dùng thử miễn phí 14 ngày nếu còn áp dụng (mỗi mã số thuế chỉ dùng thử một lần). Tài khoản Brand Manager sẽ được cấp ngay sau khi kích hoạt.',
+        trial
+          ? 'Bước tiếp theo, mở trang kích hoạt và bấm bắt đầu dùng thử. Bạn không cần thanh toán; 14 ngày được tính từ lúc kích hoạt. Tài khoản Brand Manager sẽ được cấp ngay sau khi kích hoạt.'
+          : 'Bước tiếp theo, mở trang kích hoạt và chọn một trong hai cách: thanh toán tháng đầu của gói đã được duyệt qua PayOS, hoặc dùng thử miễn phí 14 ngày nếu còn áp dụng (mỗi mã số thuế chỉ dùng thử một lần). Tài khoản Brand Manager sẽ được cấp ngay sau khi kích hoạt.',
       ],
       details,
       cta: { label: 'Kích hoạt doanh nghiệp', url: activationUrl },

@@ -12,16 +12,17 @@ function service(prisma) {
 }
 
 it('does not let approval replace the plan chosen by the applicant', async () => {
-  const prisma = { registrationApplication: { findUnique: async () => ({ id: 'application-1', status: 'PENDING', requestedPlanId: 'basic' }) } };
+  const prisma = { registrationApplication: { findUnique: async () => ({ id: 'application-1', status: 'PENDING', requestedPlanId: 'basic' }) }, servicePlan: { findUnique: async () => basic } };
   await assert.rejects(() => service(prisma).approveRegistrationApplication('application-1', { planId: 'other-plan', checklist }, 'admin-1'), /plan selected by the applicant/);
 });
 
-it('does not approve the free trial plan: the trial is only chosen on the activation page', async () => {
-  const prisma = {
-    registrationApplication: { findUnique: async () => ({ id: 'application-1', status: 'PENDING', requestedPlanId: 'trial' }) },
-    servicePlan: { findFirst: async () => trial },
-  };
-  await assert.rejects(() => service(prisma).approveRegistrationApplication('application-1', { checklist }, 'admin-1'), /paid plan/);
+it('lists the trial publicly only when asked for', async () => {
+  const wheres = [];
+  const s = service({ servicePlan: { findMany: async ({ where }) => (wheres.push(where), []) } });
+  await s.listPublicServicePlans();
+  await s.listPublicServicePlans(true);
+  assert.deepEqual(wheres[0], { isActive: true, code: { not: 'TRIAL' }, monthlyPrice: { gt: 0 } });
+  assert.deepEqual(wheres[1].OR, [wheres[0], { isActive: true, code: 'TRIAL' }]);
 });
 
 it('does not start a PayOS checkout when the approved plan is free', async () => {

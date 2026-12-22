@@ -52,7 +52,7 @@ export class SubmitRegistrationDto {
 
   @ApiPropertyOptional({ maxLength: 500 }) @IsOptional() @Transform(trim) @IsString() @MaxLength(500) headquartersAddress?: string;
 
-  @ApiProperty({ format: 'uuid', description: 'A paid plan. The free trial is chosen later, on the activation page.' })
+  @ApiProperty({ format: 'uuid', description: 'A plan on sale, or the free trial (code TRIAL). A paid plan can still be tried first from the activation page.' })
   @IsUUID()
   requestedPlanId!: string;
 

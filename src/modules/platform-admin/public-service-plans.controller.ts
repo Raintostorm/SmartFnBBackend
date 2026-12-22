@@ -1,5 +1,5 @@
-import { Controller, Get } from '@nestjs/common';
-import { ApiOkResponse, ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
+import { Controller, Get, Query } from '@nestjs/common';
+import { ApiOkResponse, ApiOperation, ApiProperty, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { Public } from '../auth/decorators/public.decorator.js';
 import { PlatformAdminService } from './platform-admin.service.js';
 
@@ -43,8 +43,9 @@ export class PublicServicePlansController {
 
   @Get()
   @ApiOperation({ summary: 'List active service plans for prospective Brand Managers' })
+  @ApiQuery({ name: 'includeTrial', required: false, enum: ['true'], description: 'Also return the free trial (code TRIAL, price 0) while it is on sale' })
   @ApiOkResponse({ type: PublicServicePlanResponseDto, isArray: true })
-  listActivePlans() {
-    return this.platformAdminService.listPublicServicePlans();
+  listActivePlans(@Query('includeTrial') includeTrial?: string) {
+    return this.platformAdminService.listPublicServicePlans(includeTrial === 'true');
   }
 }
